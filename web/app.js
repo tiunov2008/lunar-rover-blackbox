@@ -18,6 +18,8 @@ const state = {
 /* ---------- загрузка ---------- */
 
 function shiftName(fileName, n) {
+  const sm = /smena_0*(\d+)/i.exec(fileName || ''); // у ESP32 нет часов: смены по номерам
+  if (sm) return `№ ${sm[1]}`;
   const m = /(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(fileName || '');
   if (m) return `${m[3]}.${m[2]} ${m[4]}:${m[5]}`;
   return fileName ? fileName.replace(/\.(csv|txt)$/i, '') : `Смена ${n}`;
@@ -129,8 +131,19 @@ function bindLoaders() {
     if (a === 'demo') loadDemo();
     if (a === 'serial') loadSerial();
     if (a === 'paste') { $('pasteText').value = ''; $('pasteDlg').showModal(); }
+    if (a === 'wifi') {
+      let v = '192.168.4.1';
+      try { v = localStorage.getItem('espAddr') || v; } catch {}
+      $('espAddr').value = v;
+      $('wifiDlg').showModal();
+    }
   }));
   input.addEventListener('change', () => { readFiles([...input.files]); input.value = ''; });
+  $('espEnd').addEventListener('click', () => espCmd('e'));
+  $('espNew').addEventListener('click', () => espCmd('n'));
+  $('wifiDlg').addEventListener('close', () => {
+    if ($('wifiDlg').returnValue === 'ok') connectEsp($('espAddr').value);
+  });
   $('pasteDlg').addEventListener('close', () => {
     if ($('pasteDlg').returnValue === 'ok' && $('pasteText').value.trim()) addShift($('pasteText').value, null);
   });
@@ -150,35 +163,88 @@ function bindLoaders() {
 
 /* ---------- смены из папки shifts/ (tools/serve.py, позже ESP32) ---------- */
 
-const remote = { names: [], known: new Set(), first: true, timer: 0 };
+// base: '' — тот же сервер (tools/serve.py), иначе адрес ESP32 вида http://192.168.4.1/
+const remote = { base: '', names: [], known: new Set(), first: true, open: false, timer: 0, ok: false };
 
 async function pollShifts() {
+  clearTimeout(remote.timer);
+  const base = remote.base;
   let list;
   try {
-    const r = await fetch('shifts', { cache: 'no-store' });
-    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return stopPolling();
+    const r = await fetch(`${base}shifts`, { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) throw new Error(`HTTP ${r.status}`);
     list = await r.json();
-  } catch { return stopPolling(); }
+  } catch (e) {
+    if (base !== remote.base) return;
+    if (!base) return stopPolling(); // обычный http.server: списка смен нет, это не ошибка
+    if (remote.ok || remote.first) {
+      showError(`ESP32 по адресу ${base} не отвечает. Подключите ноутбук к Wi-Fi сети ровера; страница будет пробовать снова.`);
+    }
+    remote.ok = false; remote.first = false;
+    setRemoteStatus();
+    remote.timer = setTimeout(pollShifts, 3000);
+    return;
+  }
+  if (base !== remote.base) return; // пока ждали ответ, источник сменили
+  remote.ok = true;
   const fresh = list.filter((x) => !remote.known.has(x.id));
   fresh.forEach((x) => remote.known.add(x.id));
   remote.names = list.map((x) => x.id);
   if (remote.first) {
     remote.first = false;
-    if (!state.cur && list.length) await loadRemote(list[0].id);
+    if ((remote.open || !state.cur) && list.length) await loadRemote(list[0].id);
+    remote.open = false;
   } else if (fresh.length) {
-    await loadRemote(fresh[0].id); // свежая выгрузка из Wokwi открывается сама
+    await loadRemote(fresh[0].id); // свежая выгрузка открывается сама
   }
+  setRemoteStatus();
   renderShiftList();
   remote.timer = setTimeout(pollShifts, 2000);
 }
 
 function stopPolling() { clearTimeout(remote.timer); remote.timer = 0; }
 
+function setRemoteStatus() {
+  const el = $('remoteStatus');
+  if (!remote.base) { el.hidden = true; $('espCmds').hidden = true; return; }
+  el.hidden = false;
+  const host = remote.base.replace(/^https?:\/\//, '').replace(/\/$/, '');
+  el.textContent = remote.ok ? `ESP32 ${host}: на связи` : `ESP32 ${host}: нет связи`;
+  el.classList.toggle('is-bad', !remote.ok);
+  $('espCmds').hidden = !remote.ok;
+}
+
+async function espCmd(c) {
+  if (!remote.base) return;
+  try {
+    const r = await fetch(`${remote.base}cmd?c=${c}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    setTimeout(pollShifts, 600);
+  } catch (e) {
+    showError(`Команда не дошла до ESP32: ${e.message}`);
+  }
+}
+
+function connectEsp(addr) {
+  let a = String(addr || '').trim();
+  if (!a) return;
+  if (!/^https?:\/\//.test(a)) a = `http://${a}`;
+  if (!a.endsWith('/')) a += '/';
+  try { localStorage.setItem('espAddr', addr.trim()); } catch {}
+  stopPolling();
+  remote.base = a;
+  remote.names = []; remote.known = new Set();
+  remote.first = true; remote.open = true; remote.ok = false;
+  setRemoteStatus();
+  renderShiftList();
+  pollShifts();
+}
+
 async function loadRemote(id) {
   const have = state.shifts.find((s) => s.fileName === id);
   if (have) { openShift(have); return; }
   try {
-    const r = await fetch(`shift?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    const r = await fetch(`${remote.base}shift?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     addShift(await r.text(), id);
   } catch (e) {
@@ -854,4 +920,5 @@ bindPlayer();
 renderShiftList();
 requestAnimationFrame(loop);
 if (new URLSearchParams(location.search).has('demo')) loadDemo();
-pollShifts();
+const espParam = new URLSearchParams(location.search).get('esp');
+if (espParam) connectEsp(espParam); else pollShifts();

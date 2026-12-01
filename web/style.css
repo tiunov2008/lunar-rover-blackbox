@@ -199,3 +199,7 @@ table.events tr.is-now td { background: var(--surface); }
   .readout dd.big { font-size: 26px; line-height: 32px; }
   .views { right: 12px; bottom: 12px; }
 }
+.remote-status { padding: 0 12px 6px; font-size: 13px; color: var(--ink-2); }
+.remote-status.is-bad { color: var(--accent-ink); }
+.dlg__input { width: 100%; min-height: 44px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 14px; padding: 0 12px; }
+.esp-cmds { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }

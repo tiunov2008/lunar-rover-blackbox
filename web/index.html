@@ -17,10 +17,16 @@
   <nav class="rail" aria-label="Смены">
     <span class="rail__title">Самописец</span>
     <span class="label">Открытые смены</span>
+    <span id="remoteStatus" class="remote-status" hidden></span>
+    <div id="espCmds" class="esp-cmds" hidden>
+      <button type="button" class="btn btn--quiet" id="espEnd">Завершить смену</button>
+      <button type="button" class="btn btn--quiet" id="espNew">Новая смена</button>
+    </div>
     <div id="shiftList" class="shift-list"></div>
     <div class="rail__actions">
       <button type="button" class="btn btn--quiet" data-action="open">Открыть файл</button>
       <button type="button" class="btn btn--quiet" data-action="paste">Вставить текст</button>
+      <button type="button" class="btn btn--quiet" data-action="wifi">ESP32 по Wi-Fi</button>
       <button type="button" class="btn btn--quiet" data-action="serial">Плата по USB</button>
       <button type="button" class="btn btn--quiet" data-action="demo">Демо-смена</button>
     </div>
@@ -34,6 +40,7 @@
         <div class="drop__actions">
           <button type="button" class="btn btn--primary" data-action="open">Открыть файл</button>
           <button type="button" class="btn" data-action="paste">Вставить из Serial Monitor</button>
+          <button type="button" class="btn" data-action="wifi">ESP32 по Wi-Fi</button>
           <button type="button" class="btn" data-action="serial">Плата по USB</button>
           <button type="button" class="btn" data-action="demo">Демо-смена</button>
         </div>
@@ -143,6 +150,18 @@
     <div class="dlg__actions">
       <button value="cancel" class="btn">Отмена</button>
       <button value="ok" class="btn btn--primary" id="pasteOk">Разобрать</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="wifiDlg" class="dlg">
+  <form method="dialog" class="dlg__body">
+    <h2>ESP32 по Wi-Fi</h2>
+    <p class="muted">Подключите ноутбук к Wi-Fi сети ровера. Страница заберёт список смен с платы, откроет последнюю и будет сама подхватывать новые.</p>
+    <label for="espAddr" class="label">Адрес платы</label>
+    <input id="espAddr" class="dlg__input mono" type="text" value="192.168.4.1" spellcheck="false" autocomplete="off">
+    <div class="dlg__actions">
+      <button value="cancel" class="btn">Отмена</button>
+      <button value="ok" class="btn btn--primary">Подключиться</button>
     </div>
   </form>
 </dialog>
