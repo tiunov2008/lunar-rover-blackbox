@@ -90,7 +90,7 @@ int main() {
   // 9. Новая смена + опрокидывание
   b.reset();
   T = 0;
-  run(b, 55, 0, 0, 0, 100);
+  run(b, 62, 0, 0, 0, 100);
   CHECK(b.overturned());
   CHECK(b.score() == 0);
   CHECK(std::string(b.gradeAscii()) == "OTSTRANEN");
