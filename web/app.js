@@ -457,6 +457,10 @@ function tooltipHtml(shift, i) {
   html += row('Тангаж', `${fmtNum(shift.pitch[i], 1)}°`, over(shift.pitch[i], shift.th[1]));
   html += row(acc >= 0 ? 'Разгон' : 'Торможение', `${fmtNum(acc, 2)} g`, over(acc, accTh));
   html += row('Рывок', `${fmtNum(shift.jerk[i], 1)} g/с`, over(shift.jerk[i], shift.th[4]));
+  if (shift.track) {
+    html += row(shift.track.hasDist ? 'Скорость' : 'Скорость, оценка', `${fmtNum(shift.track.v[i], 2)} м/с`);
+    if (shift.track.hasYaw) html += row('Курс', `${fmtNum(shift.track.h[i], 0)}°`);
+  }
   html += row('Балл', scoreAt(shift, t));
   const ev = shift.events.find((e) => t >= e.t && t <= e.t + e.dur);
   if (ev) html += `<div class="row"><span class="bad">${evName(ev)}</span><span class="v bad">−${ev.penalty}</span></div>`;
@@ -470,6 +474,8 @@ function renderCharts(shift) {
   document.querySelectorAll('.chart__now').forEach((n) => n.remove());
   if (shift.empty) return;
 
+  shift.track = shift.track || buildTrack(shift);
+  const tr = shift.track;
   const xs = shift.t.map((t) => (t - shift.tStart) / 1000);
   const series = (key) => xs.map((x, i) => [x, shift[key][i]]);
   const evAnn = shift.events.map((e) => ({
@@ -523,6 +529,12 @@ function renderCharts(shift) {
     annotations: { xaxis: evAnn },
     ...extra,
   });
+  const yawAxis = (h) => {
+    let lo = Infinity, hi = -Infinity;
+    for (const v of h) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    const step = niceSpan(Math.max(20, hi - lo)) / 4;
+    return yax(Math.floor(lo / step) * step, Math.ceil(hi / step) * step + (hi === lo ? step : 0), 0);
+  };
   const yax = (min, max, digits) => ({
     min, max, tickAmount: 4, forceNiceScale: false,
     labels: { minWidth: 44, maxWidth: 44, formatter: (v) => fmtNum(v, digits), style: { fontFamily: 'Geist Mono', fontSize: '11px' } },
@@ -541,6 +553,10 @@ function renderCharts(shift) {
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[2], 2, shift.th[3] || true, ['разгон ', 'торм. ']) } }],
     ['chJerk', 150, { series: [{ name: 'Рывок', data: series('jerk') }], yaxis: yax(-jerkM, jerkM, 0),
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[4], 1) } }],
+    ['chSpeed', 130, { series: [{ name: 'Скорость', data: xs.map((x, i) => [x, tr.v[i]]) }],
+      yaxis: yax(0, Math.ceil((Math.max(0.05, ...tr.v) * 1.15) / 0.4) * 0.4, 1), annotations: { xaxis: evAnn } }],
+    ...(tr.hasYaw ? [['chYaw', 130, { series: [{ name: 'Курс', data: xs.map((x, i) => [x, tr.h[i]]) }],
+      yaxis: yawAxis(tr.h), annotations: { xaxis: evAnn } }]] : []),
     ['chScore', 130, {
       series: [{ name: 'Балл', data: xs.map((x, i) => [x, scoreAt(shift, shift.t[i])]) }],
       stroke: { width: 2, curve: 'stepline' }, colors: [C.ink],
@@ -559,6 +575,10 @@ function renderCharts(shift) {
   $('lblPitch').textContent = `макс. ${fmtNum(max(shift.pitch), 1)}°`;
   $('lblAcc').textContent = `макс. ${fmtNum(max(shift.acc), 2)} g`;
   $('lblJerk').textContent = `макс. ${fmtNum(max(shift.jerk), 1)} g/с`;
+  $('ttlSpeed').textContent = tr.hasDist ? 'Скорость, м/с' : 'Скорость, м/с, оценка по ускорению';
+  $('lblSpeed').textContent = `макс. ${fmtNum(Math.max(...tr.v), 2)} м/с, путь ${fmtNum(tr.total, 1)} м`;
+  $('boxYaw').hidden = !tr.hasYaw;
+  if (tr.hasYaw) $('lblYaw').textContent = `итог ${fmtNum(tr.h[tr.h.length - 1], 0)}°`;
   $('lblScore').textContent = `итог ${shift.summary ? shift.summary.score : scoreAt(shift, shift.tEnd)}`;
 
   for (const [id, h, extra] of defs) {
@@ -983,6 +1003,16 @@ function bindPlayer() {
   }));
   $('resetZoom').addEventListener('click', resetZoom);
   $('charts').addEventListener('dblclick', resetZoom);
+  const toggleShow = () => {
+    const th = $('theater');
+    if (document.fullscreenElement) document.exitFullscreen();
+    else if (th.requestFullscreen) th.requestFullscreen().catch((e) => showError(`Браузер не дал открыть на весь экран: ${e.message}`));
+  };
+  $('showBtn').addEventListener('click', toggleShow);
+  document.addEventListener('fullscreenchange', () => {
+    $('showBtn').textContent = document.fullscreenElement ? 'Выйти из показа' : 'На весь экран';
+    requestAnimationFrame(update);
+  });
   $('toggleCharts').addEventListener('click', (e) => {
     const box = $('charts');
     box.hidden = !box.hidden;
@@ -993,6 +1023,7 @@ function bindPlayer() {
   document.addEventListener('keydown', (e) => {
     if (!state.cur || e.target.closest('textarea, dialog')) return;
     if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPlaying(!state.playing); }
+    if ((e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggleShow(); }
     if (e.key === 'ArrowRight' && e.target.id !== 'scrub') seek(state.t + (e.shiftKey ? 10000 : 1000));
     if (e.key === 'ArrowLeft' && e.target.id !== 'scrub') seek(state.t - (e.shiftKey ? 10000 : 1000));
   });

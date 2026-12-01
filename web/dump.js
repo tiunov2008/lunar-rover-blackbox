@@ -210,6 +210,17 @@ export function buildTrack(shift) {
     px += Math.sin(r) * ds; pz += Math.cos(r) * ds; path += ds;
     x[i] = px; z[i] = pz; h[i] = hd; v[i] = vel; s[i] = path;
   }
+  if (hasDist) {
+    // путь идёт ступеньками по 1 см, поэтому скорость считаем по окну ±0,5 с
+    const t = shift.t;
+    let lo = 0, hi = 0;
+    for (let i = 0; i < n; i++) {
+      while (t[i] - t[lo] > 500) lo++;
+      while (hi < n - 1 && t[hi + 1] - t[i] <= 500) hi++;
+      const span = (t[hi] - t[lo]) / 1000;
+      v[i] = span > 0 ? (s[hi] - s[lo]) / span : 0;
+    }
+  }
   return { x, z, h, v, s, hasYaw, hasDist, total: path };
 }
 

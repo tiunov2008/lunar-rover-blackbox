@@ -61,6 +61,7 @@
 
       <div class="body">
         <div class="center">
+          <div id="theater" class="theater">
           <section class="stage" aria-label="3D-вид ровера">
             <div id="three" class="stage__canvas"></div>
             <dl class="readout">
@@ -73,6 +74,7 @@
             </dl>
             <div id="eventCard" class="event-card" hidden></div>
             <div id="overturned" class="overturn" hidden>Ровер опрокинулся</div>
+            <button type="button" class="seg show-btn" id="showBtn" title="Клавиша F">На весь экран</button>
             <div class="views" role="group" aria-label="Вид">
               <button type="button" class="seg is-on" data-view="back">Сзади</button>
               <button type="button" class="seg" data-view="side">Сбоку</button>
@@ -102,6 +104,8 @@
             </div>
           </section>
 
+          </div>
+
           <section class="charts-block" aria-label="Графики">
             <div class="block-head">
               <h2>Графики</h2>
@@ -115,6 +119,8 @@
               <div class="chart"><div class="chart__label"><span>Тангаж, °</span><span id="lblPitch" class="mono muted"></span></div><div class="chart__plot" id="chPitch"></div></div>
               <div class="chart"><div class="chart__label"><span>Продольное ускорение, g</span><span id="lblAcc" class="mono muted"></span></div><div class="chart__plot" id="chAcc"></div></div>
               <div class="chart"><div class="chart__label"><span>Рывок, g/с</span><span id="lblJerk" class="mono muted"></span></div><div class="chart__plot" id="chJerk"></div></div>
+              <div class="chart"><div class="chart__label"><span id="ttlSpeed">Скорость, м/с</span><span id="lblSpeed" class="mono muted"></span></div><div class="chart__plot" id="chSpeed"></div></div>
+              <div class="chart" id="boxYaw"><div class="chart__label"><span>Курс, °</span><span id="lblYaw" class="mono muted"></span></div><div class="chart__plot" id="chYaw"></div></div>
               <div class="chart"><div class="chart__label"><span>Балл</span><span id="lblScore" class="mono muted"></span></div><div class="chart__plot" id="chScore"></div></div>
             </div>
           </section>

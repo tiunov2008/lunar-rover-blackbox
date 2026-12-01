@@ -203,3 +203,17 @@ table.events tr.is-now td { background: var(--surface); }
 .remote-status.is-bad { color: var(--accent-ink); }
 .dlg__input { width: 100%; min-height: 44px; border-radius: var(--r-sm); border: 1px solid var(--line-strong); background: var(--surface); color: var(--ink); font-size: 14px; padding: 0 12px; }
 .esp-cmds { display: flex; flex-direction: column; gap: 2px; padding-bottom: 8px; }
+
+/* режим показа: 3D и плеер на весь экран, крупные цифры для проектора */
+.theater { display: flex; flex-direction: column; gap: 16px; }
+.show-btn { position: absolute; left: 24px; bottom: 20px; background: var(--bg); height: 44px; padding: 0 16px; border-radius: var(--r-sm); }
+.theater:fullscreen { background: var(--bg); padding: 24px 32px; }
+.theater:fullscreen .stage { flex: 1; height: auto; }
+.theater:fullscreen .readout { left: 40px; top: 36px; gap: 10px; }
+.theater:fullscreen .readout dt { font-size: 16px; }
+.theater:fullscreen .readout dd { font-size: 36px; line-height: 44px; }
+.theater:fullscreen .readout dd.big { font-size: 72px; line-height: 80px; }
+.theater:fullscreen .event-card { width: 400px; padding: 20px 24px; }
+.theater:fullscreen .event-card strong { font-size: 26px; line-height: 34px; }
+.theater:fullscreen .flags { font-size: 15px; }
+.theater:fullscreen #clock { font-size: 18px; }
