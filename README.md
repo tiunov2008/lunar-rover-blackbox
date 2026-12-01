@@ -26,13 +26,15 @@
 
 ## Запуск в VS Code (Wokwi)
 
-1. Установите расширения **PlatformIO IDE** и **Wokwi Simulator** (VS Code сам предложит их при открытии папки).
-2. Wokwi попросит лицензию: F1 → `Wokwi: Request a New License` (бесплатно).
-3. Соберите прошивку: значок PlatformIO → **Build** (или `pio run` в терминале). Первая сборка скачает тулчейн STM32, это пара минут.
-4. F1 → **Wokwi: Start Simulator**. Откроется схема, внизу Serial Monitor.
+Готовая прошивка лежит в репозитории: `firmware/bluepill.elf`. GitHub Actions пересобирает её
+после каждого изменения кода, поэтому собирать самому не обязательно.
 
-Если собирать не хочется, готовый `firmware.elf` лежит в артефактах каждой сборки GitHub Actions
-(вкладка Actions → последняя сборка → `firmware-bluepill`). Положите его в `.pio/build/bluepill/`.
+1. Клонируйте репозиторий (или `git pull`, если уже клонирован).
+2. Установите расширение **Wokwi Simulator** и получите бесплатную лицензию: F1 → `Wokwi: Request a New License`.
+3. Откройте папку проекта и запустите F1 → **Wokwi: Start Simulator**.
+
+Хотите менять код и собирать сами: поставьте **PlatformIO IDE** и нажмите Build. После сборки
+прошивка сама скопируется в `firmware/bluepill.elf`, и Wokwi возьмёт её.
 
 Прошивка настоящей платы: подключите STLINK-V3 к SWD-гребёнке Blue Pill (3.3V, SWDIO, SWCLK, GND) и нажмите PlatformIO → **Upload**.
 
