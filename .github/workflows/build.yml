@@ -1,0 +1,37 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test-logic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Тест штрафной логики на ПК
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp -o bbtest
+          ./bbtest
+
+  firmware:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: ~/.platformio
+          key: pio-${{ hashFiles('platformio.ini') }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install platformio
+      - name: Сборка прошивки для Nucleo-C031C6
+        run: pio run -e nucleo_c031c6
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-nucleo_c031c6
+          path: |
+            .pio/build/nucleo_c031c6/firmware.elf
+            .pio/build/nucleo_c031c6/firmware.bin

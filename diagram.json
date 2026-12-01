@@ -1,0 +1,276 @@
+{
+  "version": 1,
+  "author": "Lunar rover black box",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-st-nucleo-c031c6",
+      "id": "nucleo",
+      "top": 0,
+      "left": 0,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-mpu6050",
+      "id": "imu",
+      "top": -140,
+      "left": 420,
+      "attrs": {}
+    },
+    {
+      "type": "wokwi-lcd1602",
+      "id": "lcd",
+      "top": -330,
+      "left": 340,
+      "attrs": {
+        "pins": "i2c"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btnEnd",
+      "top": 330,
+      "left": 420,
+      "attrs": {
+        "color": "red",
+        "key": "e",
+        "label": "Завершить смену (E)"
+      }
+    },
+    {
+      "type": "wokwi-pushbutton",
+      "id": "btnNew",
+      "top": 420,
+      "left": 420,
+      "attrs": {
+        "color": "green",
+        "key": "n",
+        "label": "Новая смена (N)"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ledG",
+      "top": 70,
+      "left": 560,
+      "attrs": {
+        "color": "green"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ledY",
+      "top": 70,
+      "left": 620,
+      "attrs": {
+        "color": "yellow"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "ledR",
+      "top": 70,
+      "left": 680,
+      "attrs": {
+        "color": "red"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rG",
+      "top": 170,
+      "left": 540,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rY",
+      "top": 170,
+      "left": 600,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rR",
+      "top": 170,
+      "left": 660,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-buzzer",
+      "id": "bz",
+      "top": 230,
+      "left": 720,
+      "attrs": {
+        "volume": "0.3"
+      }
+    }
+  ],
+  "connections": [
+    [
+      "$serialMonitor:TX",
+      "nucleo:PA3",
+      "",
+      []
+    ],
+    [
+      "$serialMonitor:RX",
+      "nucleo:PA2",
+      "",
+      []
+    ],
+    [
+      "imu:SDA",
+      "nucleo:D14",
+      "blue",
+      []
+    ],
+    [
+      "imu:SCL",
+      "nucleo:D15",
+      "purple",
+      []
+    ],
+    [
+      "imu:VCC",
+      "nucleo:3V3.2",
+      "red",
+      []
+    ],
+    [
+      "imu:GND",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "lcd:SDA",
+      "nucleo:D14",
+      "blue",
+      []
+    ],
+    [
+      "lcd:SCL",
+      "nucleo:D15",
+      "purple",
+      []
+    ],
+    [
+      "lcd:VCC",
+      "nucleo:5V.2",
+      "red",
+      []
+    ],
+    [
+      "lcd:GND",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "btnEnd:1.l",
+      "nucleo:D2",
+      "orange",
+      []
+    ],
+    [
+      "btnEnd:2.l",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "btnNew:1.l",
+      "nucleo:D3",
+      "orange",
+      []
+    ],
+    [
+      "btnNew:2.l",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "nucleo:D5",
+      "rG:1",
+      "green",
+      []
+    ],
+    [
+      "rG:2",
+      "ledG:A",
+      "green",
+      []
+    ],
+    [
+      "ledG:C",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "nucleo:D6",
+      "rY:1",
+      "gold",
+      []
+    ],
+    [
+      "rY:2",
+      "ledY:A",
+      "gold",
+      []
+    ],
+    [
+      "ledY:C",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "nucleo:D7",
+      "rR:1",
+      "red",
+      []
+    ],
+    [
+      "rR:2",
+      "ledR:A",
+      "red",
+      []
+    ],
+    [
+      "ledR:C",
+      "nucleo:GND.9",
+      "black",
+      []
+    ],
+    [
+      "bz:2",
+      "nucleo:D9",
+      "magenta",
+      []
+    ],
+    [
+      "bz:1",
+      "nucleo:GND.9",
+      "black",
+      []
+    ]
+  ],
+  "serialMonitor": {
+    "display": "always",
+    "newline": "lf",
+    "convertEol": false
+  },
+  "dependencies": {}
+}

@@ -1,0 +1,120 @@
+// Проверка штрафной логики на ПК (без платы):
+//   g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp -o /tmp/bbtest && /tmp/bbtest
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include "blackbox.h"
+
+struct StdOut : Out {
+  std::string buf;
+  bool echo = true;
+  void str(const char* s) override { buf += s; if (echo) fputs(s, stdout); }
+} out;
+
+static int fails = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #cond); fails++; } } while (0)
+
+// прогон: держим значения dur_ms с шагом 20 мс
+static uint32_t T = 0;
+static void run(BlackBox& b, float roll, float pitch, float acc, float jerk, uint32_t dur) {
+  for (uint32_t t = 0; t < dur; t += 20) {
+    Sample s{T, roll, pitch, acc, jerk};
+    b.update(s);
+    T += 20;
+  }
+}
+
+int main() {
+  BlackBox b;
+  b.begin(&out);
+
+  // 1. Спокойная езда — без штрафов
+  T = 0;
+  run(b, 5, 3, 0.1f, 0.5f, 3000);
+  CHECK(b.score() == 100);
+  CHECK(b.alert() == LV_OK);
+
+  // 2. Предупреждение по крену — не штраф
+  run(b, 14, 0, 0, 0, 1000);
+  CHECK(b.alert() == LV_WARN);
+  CHECK(b.score() == 100);
+
+  // 3. Лёгкий крен 20° на 2.5 с: −2 и −1 за каждую полную секунду (2) = −4
+  run(b, 20, 0, 0, 0, 2500);
+  CHECK(b.score() == 96);
+  CHECK(b.alert() == LV_LIGHT);
+  // гистерезис: 16° (> 0.85·18) — эпизод ещё идёт
+  run(b, 16, 0, 0, 0, 200);
+  CHECK(b.eventCount() == 1);
+  run(b, 0, 0, 0, 0, 200);   // эпизод закончился
+  CHECK(b.alert() == LV_OK);
+  CHECK(b.event(0).ch == CH_ROLL && b.event(0).sev == LV_LIGHT);
+  CHECK(b.event(0).penalty == 4);
+
+  // 4. Резкое торможение 0.35 g, коротко: −3
+  run(b, 0, 0, -0.35f, 0, 200);
+  run(b, 0, 0, 0, 0, 200);
+  CHECK(b.score() == 93);
+  CHECK(b.event(1).ch == CH_BRAKE);
+
+  // 5. Торможение лёгкое → критическое в одном эпизоде: −3, затем −7 (итого 10)
+  run(b, 0, 0, -0.35f, 0, 100);
+  run(b, 0, 0, -0.6f, 0, 100);
+  run(b, 0, 0, 0, 0, 200);
+  CHECK(b.score() == 83);
+  CHECK(b.event(2).sev == LV_CRIT && b.event(2).penalty == 10);
+
+  // 6. Рывок 9 g/с: −5 (сразу критический)
+  run(b, 0, 0, 0, 9, 60);
+  run(b, 0, 0, 0, 0, 100);
+  CHECK(b.score() == 78);
+
+  // 7. Критический крен 30° на 1.5 с: −15, −3 за 1 с = −18
+  run(b, 30, 0, 0, 0, 1500);
+  run(b, 0, 0, 0, 0, 100);
+  CHECK(b.score() == 60);
+  CHECK(std::string(b.gradeText()) == "УДОВЛЕТВОРИТЕЛЬНО");
+
+  // 8. Отчёт
+  out.buf.clear();
+  b.endShift(T);
+  CHECK(b.ended());
+  CHECK(out.buf.find("ИТОГ СМЕНЫ") != std::string::npos);
+  CHECK(out.buf.find("Опасный крен") != std::string::npos);
+  CHECK(out.buf.find("Резкое торможение       ×2") == std::string::npos);  // формат выравнивания не ломается
+  // после завершения данные не принимаются
+  run(b, 40, 0, 0, 0, 500);
+  CHECK(b.score() == 60);
+
+  // 9. Новая смена + опрокидывание
+  b.reset();
+  T = 0;
+  run(b, 55, 0, 0, 0, 100);
+  CHECK(b.overturned());
+  CHECK(b.score() == 0);
+  CHECK(std::string(b.gradeAscii()) == "OTSTRANEN");
+  b.endShift(T);
+
+  // 10. Отличная смена
+  b.reset();
+  T = 0;
+  run(b, 19, 0, 0, 0, 500);   // −2
+  run(b, 0, 0, 0, 0, 200);
+  CHECK(b.score() == 98);
+  CHECK(std::string(b.gradeText()) == "ОТЛИЧНО");
+
+  // 11. Переполнение журнала: сводка всё равно учитывает всё
+  b.reset();
+  out.echo = false;
+  T = 0;
+  for (int i = 0; i < 60; i++) { run(b, 0, 0, 0.35f, 0, 40); run(b, 0, 0, 0, 0, 40); }
+  CHECK(b.eventCount() == BlackBox::MAX_EVENTS);
+  CHECK(b.score() == 0);
+  out.buf.clear();
+  b.endShift(T);
+  CHECK(out.buf.find("×60") != std::string::npos);
+  CHECK(out.buf.find("ещё 20") != std::string::npos);
+
+  printf("\n%s (%d ошибок)\n", fails ? "ТЕСТЫ НЕ ПРОШЛИ" : "ВСЕ ТЕСТЫ ПРОШЛИ", fails);
+  return fails ? 1 : 0;
+}
