@@ -58,7 +58,7 @@ bool i2cBegin() {
   Wire.setSDA(PIN_SDA);
   Wire.setSCL(PIN_SCL);
   Wire.begin();
-  Wire.setClock(400000);
+  Wire.setClock(100000);
   return true;
 }
 bool i2cWriteByte(uint8_t addr, uint8_t v) {
@@ -75,7 +75,9 @@ bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
 bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
   Wire.beginTransmission(addr);
   Wire.write(reg);
-  if (Wire.endTransmission(false) != 0) return false;      // повторный старт
+  // STOP, затем отдельное чтение (без повторного старта): MPU6050 помнит адрес регистра,
+  // а эмулятор Blue Pill в Wokwi плохо переносит repeated start
+  if (Wire.endTransmission() != 0) return false;
   if (Wire.requestFrom(addr, (uint8_t)n) != n) return false;
   for (uint16_t i = 0; i < n; i++) buf[i] = Wire.read();
   return true;
