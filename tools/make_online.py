@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Собирает папку wokwi-online/ для wokwi.com: все файлы плоско, main.cpp → rover.cpp, sketch.ino пустой.
-Онлайн-Wokwi не понимает lib/ и include/, а флаг ENABLE_HWSERIAL2 там не задать — прошивка
-собирается для ESP32 DevKit v1 (основная плата).
+Онлайн-Wokwi не понимает lib/ и include/, поэтому все файлы кладутся в одну папку.
 Запуск: python tools/make_online.py  (CI делает это сам при каждой сборке)."""
 import json, os, shutil
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")

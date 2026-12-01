@@ -1,23 +1,13 @@
 // =====================================================================
 //  «Лунный автопилот» — бортовой чёрный ящик ровера
-//  Плата: ESP32 DevKit v1 (основная) или STM32F103C8 «Blue Pill» — одна и та же прошивка,
-//  платозависимые места помечены #ifdef ARDUINO_ARCH_ESP32. Датчик MPU6050.
+//  Плата: ESP32 DevKit v1. Датчик MPU6050 (или HW-290 / GY-87 — на нём тот же MPU6050).
 //
-//  ESP32 (diagram.json): SDA 21, SCL 22, кнопки «Завершить» 32 / «Новая» 33,
-//    светодиоды 25 / 26 / 27, зуммер 14, Serial — USB. Wi-Fi и хранение смен — src/modem.cpp.
-//
-//  Blue Pill (diagram-bluepill.json):
-//    MPU6050  SDA → PB7, SCL → PB6 (I2C1), адрес 0x68, питание 3.3 В
-//    Кнопка «Завершить смену»  PA0 → GND   (в Wokwi также клавиша E)
-//    Кнопка «Новая смена»      PA1 → GND   (в Wokwi также клавиша N)
-//    Светодиоды: зелёный PB12, жёлтый PB13, красный PB14 (через 220 Ом)
-//    Зуммер PB0 (ШИМ TIM3)
-//    USART1 PA9/PA10 115200 — журнал, отчёт, команды (USB-UART / STLINK VCP)
-//    USART2 PA2/PA3  115200 — то же самое для радиомодема ESP32
-//                    (PA2 → ESP32 GPIO16 RX2, PA3 ← ESP32 GPIO17 TX2, общий GND)
+//  Пины (diagram.json): SDA 21, SCL 22, кнопки «Завершить» 32 / «Новая» 33,
+//    светодиоды 25 / 26 / 27, зуммер 14, Serial — USB. Wi-Fi и хранение смен — src/modem.cpp,
+//    ходовая и радиопульт — src/drive.cpp. Версия для STM32 Blue Pill — в ветке bluepill.
 //
 //  Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения),
-//           l — живой поток для страницы вкл/выкл, h — помощь. С радиомодема — с префиксом: #e, #n, #d
+//           f — последняя смена из флеша, l — живой поток для страницы, 8/2/4/6/5 — пробная езда, h — помощь
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -30,7 +20,6 @@
 #include "recorder.h"
 
 // ---------- Пины ----------
-#ifdef ARDUINO_ARCH_ESP32
 const uint32_t PIN_BTN_END = 32;
 const uint32_t PIN_BTN_NEW = 33;
 const uint32_t PIN_LED_G   = 25;
@@ -39,36 +28,12 @@ const uint32_t PIN_LED_R   = 27;
 const uint32_t PIN_BUZZER  = 14;
 const uint32_t PIN_SDA     = 21;
 const uint32_t PIN_SCL     = 22;
-#else
-const uint32_t PIN_BTN_END = PA0;
-const uint32_t PIN_BTN_NEW = PA1;
-const uint32_t PIN_LED_G   = PB12;
-const uint32_t PIN_LED_Y   = PB13;
-const uint32_t PIN_LED_R   = PB14;
-const uint32_t PIN_BUZZER  = PB0;
-const uint32_t PIN_SDA     = PB7;
-const uint32_t PIN_SCL     = PB6;
-#endif
 
 const uint8_t MPU_ADDR = 0x68;
 
-// Второй порт — для радиомодема ESP32. В онлайн-Wokwi (wokwi.com) флага сборки нет — работаем без него.
-#ifdef ENABLE_HWSERIAL2
-#define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2 в platformio.ini)
-#define BB_HAVE_RADIO 1
-#else
-#define BB_HAVE_RADIO 0
-#endif
-
 // ---------- Вывод в Serial через интерфейс Out ----------
-// Всё, что печатает ящик, уходит в оба порта: USB и радиомодем
 struct SerialOut : Out {
-  void str(const char* s) override {
-    Serial.print(s);
-#if BB_HAVE_RADIO
-    Radio.print(s);
-#endif
-  }
+  void str(const char* s) override { Serial.print(s); }
 } serialOut;
 
 BlackBox box;
@@ -89,20 +54,12 @@ __attribute__((weak)) void driveTest(char) {}  // пробная езда с к�
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
-//  I2C через стандартную библиотеку Wire (I2C1: PB7 = SDA, PB6 = SCL)
+//  I2C через стандартную библиотеку Wire (SDA 21, SCL 22)
 // =====================================================================
 bool i2cBegin() {
-#ifdef ARDUINO_ARCH_ESP32
   bool ok = Wire.begin(PIN_SDA, PIN_SCL);
   Wire.setClock(100000);
   return ok;
-#else
-  Wire.setSDA(PIN_SDA);
-  Wire.setSCL(PIN_SCL);
-  Wire.begin();
-  Wire.setClock(100000);
-  return true;
-#endif
 }
 bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
   Wire.beginTransmission(addr);
@@ -113,15 +70,13 @@ bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
 bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
   Wire.beginTransmission(addr);
   Wire.write(reg);
-  // STOP, затем отдельное чтение (без повторного старта): MPU6050 помнит адрес регистра,
-  // а эмулятор Blue Pill в Wokwi плохо переносит repeated start
+  // STOP, затем отдельное чтение (без повторного старта): MPU6050 помнит адрес регистра
   if (Wire.endTransmission() != 0) return false;
   if (Wire.requestFrom(addr, (uint8_t)n) != n) return false;
   for (uint16_t i = 0; i < n; i++) buf[i] = Wire.read();
   return true;
 }
 
-#ifdef ARDUINO_ARCH_ESP32
 // =====================================================================
 //  Зуммер на ESP32: tone() ядра (аппаратный LEDC)
 // =====================================================================
@@ -132,56 +87,6 @@ void buzz(uint32_t f, uint32_t ms = 0) {
   tone(PIN_BUZZER, f);
   bzUntil = ms ? millis() + ms : 0;
 }
-#else
-// =====================================================================
-//  Зуммер: аппаратный ШИМ таймера на пине зуммера, без tone().
-//  Таймер и канал находятся по таблице пинов ядра (PinMap_TIM).
-// =====================================================================
-static TIM_TypeDef* bzTim = nullptr;
-static uint8_t bzCh = 1;
-static bool bzInv = false;
-static uint32_t bzUntil = 0;      // 0 — звучит, пока не выключат
-
-bool buzzerBegin(uint32_t pin) {
-  PinName pn = digitalPinToPinName(pin);
-  bzTim = (TIM_TypeDef*)pinmap_peripheral(pn, PinMap_TIM);
-  if (!bzTim) return false;
-  uint32_t fn = pinmap_function(pn, PinMap_TIM);
-  bzCh = STM_PIN_CHANNEL(fn);
-  bzInv = STM_PIN_INVERTED(fn);
-  enableTimerClock(bzTim);          // из ядра STM32duino (timer.h)
-  pinmap_pinout(pn, PinMap_TIM);
-  volatile uint32_t* ccmr = (bzCh <= 2) ? &bzTim->CCMR1 : &bzTim->CCMR2;
-  uint32_t sh = ((bzCh - 1) & 1) * 8;
-  *ccmr = (*ccmr & ~((0xFFu << sh) | (1u << (16 + sh)))) | ((6u << 4 | 1u << 3) << sh);  // ШИМ1
-#if defined(IS_TIM_BREAK_INSTANCE)
-  if (IS_TIM_BREAK_INSTANCE(bzTim)) bzTim->BDTR |= TIM_BDTR_MOE;
-#else
-  if (bzTim == TIM1) bzTim->BDTR |= TIM_BDTR_MOE;
-#endif
-  bzTim->PSC = SystemCoreClock / 1000000 - 1;   // счёт 1 МГц
-  return true;
-}
-
-void buzzOff() {
-  if (!bzTim) return;
-  bzTim->CCER &= ~(5u << (4 * (bzCh - 1)));
-  bzUntil = 0;
-}
-
-// частота f Гц на ms миллисекунд (0 — без ограничения)
-void buzz(uint32_t f, uint32_t ms = 0) {
-  if (!bzTim) return;
-  uint32_t arr = 1000000 / f - 1;
-  bzTim->ARR = arr;
-  (&bzTim->CCR1)[bzCh - 1] = arr / 2;
-  bzTim->EGR = TIM_EGR_UG;
-  bzTim->CCER |= (bzInv ? 4u : 1u) << (4 * (bzCh - 1));
-  bzTim->CR1 |= TIM_CR1_CEN;
-  bzUntil = ms ? millis() + ms : 0;
-}
-
-#endif
 
 void buzzTick(uint32_t now) {
   if (bzUntil && (int32_t)(now - bzUntil) >= 0) buzzOff();
@@ -624,9 +529,6 @@ Button btnEnd{PIN_BTN_END}, btnNew{PIN_BTN_NEW};
 // =====================================================================
 void setup() {
   Serial.begin(115200);
-#if BB_HAVE_RADIO
-  Radio.begin(115200);
-#endif
   pinMode(PIN_BTN_END, INPUT_PULLUP);
   pinMode(PIN_BTN_NEW, INPUT_PULLUP);
   pinMode(PIN_LED_G, OUTPUT);
@@ -657,18 +559,8 @@ void loop() {
   modemLoop();
   driveLoop();
 
-  // Команды: с компьютера — одной буквой, с радиомодема — только с префиксом '#'
-  // (свободно висящий RX без ESP32 ловит помехи, и случайный байт не должен закрыть смену)
+  // Команды с компьютера — одной буквой
   while (Serial.available()) command(Serial.read());
-#if BB_HAVE_RADIO
-  static bool radioPrefix = false;
-  while (Radio.available()) {
-    char c = Radio.read();
-    if (c == '#') { radioPrefix = true; continue; }
-    if (radioPrefix) command(c);
-    radioPrefix = false;
-  }
-#endif
   if (btnEnd.pressed(now)) endShift();
   if (btnNew.pressed(now)) { newShift(); return; }
 
