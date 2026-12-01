@@ -294,6 +294,10 @@ const int JW = (int)(JERK_WINDOW_S * SAMPLE_HZ + 0.5f);   // окно рывка
 float accHist[16];
 int   accIdx = 0;
 float jerk = 0;
+// Направление движения (эвристика): см. DIR_* в config.h
+int8_t   moveDir = 0;             // +1 вперёд, −1 назад, 0 стоит
+float    speedEst = 0;            // оценка скорости, м/с (интеграл ускорения с утечкой)
+uint32_t quietMs = 0;             // сколько подряд ровер «тихий»
 
 // угол в диапазон −180…180°
 float wrap180(float a) {
@@ -304,8 +308,31 @@ float wrap180(float a) {
 
 void resetFilter() {
   roll = pitch = yaw = accF = jerk = 0;
+  moveDir = 0; speedEst = 0; quietMs = 0;
   for (float& v : accHist) v = 0;
   accIdx = 0;
+}
+
+// Направление движения без одометрии.
+// Ровер стоит, если ≥ DIR_STOP_MS подряд нет вращения, тряски и продольного ускорения,
+// а оценка скорости почти ноль. Со стоянки знак первого заметного ускорения задаёт
+// направление: + вперёд, − назад. Дальше направление держится до следующей стоянки,
+// поэтому торможение при езде вперёд не превращается в «назад».
+// Ограничения: долгая ровная езда без тряски и с постоянной скоростью может быть принята
+// за стоянку (скорость из акселерометра «утекает»), и тогда следующее торможение будет
+// прочитано как трогание назад. Точное направление и путь даст только датчик оборотов колеса.
+int8_t direction(const float a[3], const float w[3], float dt) {
+  float g = gLocal * 9.80665f;                 // местное g, м/с²
+  speedEst += accF * g * dt;
+  speedEst -= speedEst * dt / DIR_SPEED_TAU_S;
+  float norm = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+  bool quiet = fabsf(w[0]) < DIR_STOP_GYRO_DPS && fabsf(w[1]) < DIR_STOP_GYRO_DPS &&
+               fabsf(w[2]) < DIR_STOP_GYRO_DPS && fabsf(norm - 1.0f) < DIR_STOP_VIB_G &&
+               fabsf(accF) < DIR_STOP_ACC_G && fabsf(speedEst) < DIR_STOP_SPEED_MS;
+  quietMs = quiet ? quietMs + (uint32_t)(dt * 1000 + 0.5f) : 0;
+  if (quietMs >= DIR_STOP_MS) { moveDir = 0; speedEst = 0; }
+  if (moveDir == 0 && fabsf(accF) >= DIR_START_G) moveDir = accF > 0 ? 1 : -1;
+  return moveDir;
 }
 
 // Оси ровера: X — вперёд, Y — влево, Z — вверх.
@@ -360,6 +387,7 @@ void process(const Imu& m, float dt, Sample& s) {
   s.ax = a[0]; s.ay = a[1]; s.az = a[2];
   s.yaw = yaw;
   s.dist_mm = 0;                 // одометрии пока нет
+  s.dir = direction(a, w, dt);
 }
 
 // =====================================================================
