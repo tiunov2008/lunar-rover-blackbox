@@ -18,6 +18,7 @@
 #include <esp_wifi.h>
 #include "config.h"
 #include "blackbox.h"
+#include "nav.h"
 #include "rc_proto.h"
 
 extern BlackBox box;
@@ -44,6 +45,7 @@ uint8_t           lastNew = 0, lastEnd = 0;
 bool              linkUp = false;
 const uint8_t     BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 bool              nowOk = false;
+volatile int8_t   thrSign = 0;     // газ последней команды, −100…100 % (для навигации)
 
 void motor(int i, int v) {         // v: −255…255
   int a = v > 0 ? v : 0, b = v < 0 ? -v : 0;
@@ -88,6 +90,14 @@ void driveWeb(int8_t thr, int8_t steer, uint8_t flags) {
 
 void driveStop() {
   for (int i = 0; i < N_MOT; i++) motor(i, 0);
+  thrSign = 0;
+}
+
+// Подсказка инерциальной навигации (lib/blackbox/nav.cpp): пульт или телефон на связи — газ в %
+// (0 — моторы стоят, редуктор 1:48 держит ровер; знак — направление), без пульта — подсказки нет
+int8_t driveHint() {
+  if (!linkUp) return NAV_HINT_NONE;
+  return thrSign;
 }
 
 void driveSetup() {
@@ -170,6 +180,9 @@ void driveLoop() {
   }
 
   float k = (c.flags & RC_FAST) ? 1.0f : 0.5f;
-  mix(c.thr / 100.0f * k, c.steer / 100.0f * k);
+  float t = c.thr / 100.0f * k, s = c.steer / 100.0f * k;
+  mix(t, s);
+  // газ для навигации, %: поворот на месте (газ 0) — продольной скорости нет
+  thrSign = duty(t) == 0 ? 0 : (int8_t)constrain(lroundf(t * 100), -100, 100);
 }
 #endif

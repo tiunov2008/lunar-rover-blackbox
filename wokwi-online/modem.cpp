@@ -70,7 +70,7 @@ static WebSocketsServer ws(81);              // пульт с телефона: 
 
 // ---------- Живой режим: кольцо последних отсчётов ----------
 static const int LIVE_N = 64;                // 6,4 с при 10 Гц: хватит, даже если страница отстала
-struct LiveRec { uint32_t t; float roll, pitch, acc, jerk, yaw, dist; int8_t dir; };
+struct LiveRec { uint32_t t; float roll, pitch, acc, jerk, yaw, dist; int8_t dir; float x, y, z, v; };
 static LiveRec live[LIVE_N];
 static int liveHead = 0, liveCount = 0;
 static uint32_t liveSess = 0, liveLastT = 0;
@@ -170,7 +170,7 @@ void modemSample(const BlackBox& box, const Sample& s) {
   liveBox = &box;
   if (liveCount && s.t_ms - liveLastT < 100) return;   // датчик чаще, странице хватит 10 Гц
   liveLastT = s.t_ms;
-  live[liveHead] = { s.t_ms, s.roll, s.pitch, s.acc, s.jerk, s.yaw, s.dist_mm, s.dir };
+  live[liveHead] = { s.t_ms, s.roll, s.pitch, s.acc, s.jerk, s.yaw, s.dist_mm, s.dir, s.x, s.y, s.z, s.v };
   liveHead = (liveHead + 1) % LIVE_N;
   if (liveCount < LIVE_N) liveCount++;
 }
@@ -260,7 +260,10 @@ static void handleLive() {
     o.str(","); o.fix(r.roll, 1);  o.str(","); o.fix(r.pitch, 1);
     o.str(","); o.fix(r.acc, 2);   o.str(","); o.fix(r.jerk, 1);
     o.str(","); o.num(lroundf(r.yaw)); o.str(","); o.num(lroundf(r.dist));
-    o.str(","); o.num(r.dir); o.str("\r\n");
+    o.str(","); o.num(r.dir);
+    o.str(","); o.num(lroundf(r.x * 1000)); o.str(","); o.num(lroundf(r.y * 1000));   // положение, мм
+    o.str(","); o.num(lroundf(r.z * 1000)); o.str(","); o.num(lroundf(r.v * 1000));   // высота, мм; скорость, мм/с
+    o.str("\r\n");
   }
   // нарушения: при первом запросе все, дальше начатые после since или ещё идущие (штраф растёт)
   for (int i = 0; i < box.eventCount(); i++) {
