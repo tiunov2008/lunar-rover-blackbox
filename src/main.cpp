@@ -4,7 +4,6 @@
 //
 //  Подключение (как в diagram.json):
 //    MPU6050  SDA → PB7, SCL → PB6 (I2C1), адрес 0x68, питание 3.3 В
-//    LCD1602 I2C (PCF8574, адрес 0x27) на той же шине, питание 5 В
 //    Кнопка «Завершить смену»  PA0 → GND   (в Wokwi также клавиша E)
 //    Кнопка «Новая смена»      PA1 → GND   (в Wokwi также клавиша N)
 //    Светодиоды: зелёный PB12, жёлтый PB13, красный PB14 (через 220 Ом)
@@ -37,7 +36,6 @@ const uint32_t PIN_SDA     = PB7;
 const uint32_t PIN_SCL     = PB6;
 
 const uint8_t MPU_ADDR = 0x68;
-const uint8_t LCD_ADDR = 0x27;
 
 // Второй порт — для радиомодема ESP32
 #define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2)
@@ -60,11 +58,6 @@ bool i2cBegin() {
   Wire.begin();
   Wire.setClock(100000);
   return true;
-}
-bool i2cWriteByte(uint8_t addr, uint8_t v) {
-  Wire.beginTransmission(addr);
-  Wire.write(v);
-  return Wire.endTransmission() == 0;
 }
 bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
   Wire.beginTransmission(addr);
@@ -134,48 +127,6 @@ void buzz(uint32_t f, uint32_t ms = 0) {
 void buzzTick(uint32_t now) {
   if (bzUntil && (int32_t)(now - bzUntil) >= 0) buzzOff();
 }
-
-// =====================================================================
-//  Мини-драйвер LCD1602 через PCF8574 (без сторонних библиотек)
-//  P0=RS P1=RW P2=EN P3=подсветка P4..P7=D4..D7
-// =====================================================================
-struct Lcd {
-  bool ok = false;
-  void raw(uint8_t v) {
-    i2cWriteByte(LCD_ADDR, v | 0x08);  // 0x08 — подсветка
-  }
-  void nibble(uint8_t n, uint8_t rs) {
-    uint8_t v = (n & 0xF0) | rs;
-    raw(v | 0x04);
-    delayMicroseconds(1);
-    raw(v);
-    delayMicroseconds(40);
-  }
-  void send(uint8_t b, uint8_t rs) { nibble(b & 0xF0, rs); nibble(uint8_t(b << 4), rs); }
-  void cmd(uint8_t c) { send(c, 0); if (c < 4) delay(2); }
-  void begin() {
-    ok = i2cWriteByte(LCD_ADDR, 0x08);   // ответил — экран есть
-    if (!ok) return;
-    delay(50);
-    nibble(0x30, 0); delay(5);
-    nibble(0x30, 0); delayMicroseconds(150);
-    nibble(0x30, 0);
-    nibble(0x20, 0);           // 4-битный режим
-    cmd(0x28);                 // 2 строки, 5x8
-    cmd(0x0C);                 // дисплей вкл, курсор выкл
-    cmd(0x06);                 // автосдвиг вправо
-    cmd(0x01);                 // очистка
-  }
-  // печать строки ровно 16 символов (дополняется пробелами)
-  void line(uint8_t row, const char* s) {
-    if (!ok) return;
-    cmd(0x80 | (row ? 0x40 : 0x00));
-    for (uint8_t i = 0; i < 16; i++) {
-      char c = *s ? *s++ : ' ';
-      send((uint8_t)c, 1);
-    }
-  }
-} lcd;
 
 // =====================================================================
 //  MPU6050
@@ -372,8 +323,6 @@ void showGrade() {
 }
 
 // =====================================================================
-//  Экран
-// =====================================================================
 void putNum(char*& p, long v, int width, bool sign) {
   char b[12];
   int i = 11;
@@ -389,35 +338,6 @@ void putNum(char*& p, long v, int width, bool sign) {
 }
 void putStr(char*& p, const char* s) { while (*s) *p++ = *s++; *p = 0; }
 
-void drawLcd(const Sample& s) {
-  char l1[20], l2[20], *p;
-  p = l1;
-  putStr(p, "SCORE");
-  putNum(p, box.score(), 4, false);
-  static const char* tag[] = {"   OK", " WARN", " VIOL", " CRIT"};
-  putStr(p, box.overturned() ? " FLIP" : tag[box.alert()]);
-  p = l2;
-  putStr(p, "R");  putNum(p, lroundf(s.roll), 3, true);
-  putStr(p, " P"); putNum(p, lroundf(s.pitch), 3, true);
-  putStr(p, " A"); putNum(p, lroundf(s.acc * 100), 4, true);   // сотые доли g
-  lcd.line(0, l1);
-  lcd.line(1, l2);
-}
-
-void drawLcdResult() {
-  char l1[20], l2[20], *p;
-  p = l1;
-  putStr(p, "ITOG ");
-  putNum(p, box.score(), 3, false);
-  putStr(p, "/100");
-  p = l2;
-  putStr(p, box.gradeAscii());
-  putStr(p, " E:");
-  putNum(p, box.eventCount(), 2, false);
-  lcd.line(0, l1);
-  lcd.line(1, l2);
-}
-
 // =====================================================================
 //  Смена
 // =====================================================================
@@ -429,8 +349,6 @@ void newShift() {
   digitalWrite(PIN_LED_G, LOW);
   digitalWrite(PIN_LED_Y, HIGH);
   digitalWrite(PIN_LED_R, LOW);
-  lcd.line(0, "KALIBROVKA...");
-  lcd.line(1, "rover rovno!");
   serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
   bool ok = calibrate();
   resetFilter();
@@ -452,7 +370,6 @@ void endShift() {
   box.endShift(endT);
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
-  drawLcdResult();
 }
 
 void help() {
@@ -490,24 +407,19 @@ void setup() {
   if (!buzzerBegin(PIN_BUZZER)) serialOut.str("(на пине зуммера нет таймера — работаем без звука)\r\n");
 
   box.begin(&serialOut);
-  lcd.begin();
-  lcd.line(0, "LUNNYI AVTOPILOT");
-  lcd.line(1, "black box v1");
 
   serialOut.str("\r\n##### ЛУННЫЙ АВТОПИЛОТ — бортовой чёрный ящик #####\r\n");
   if (!mpuBegin()) {
     serialOut.str("ОШИБКА: MPU6050 не отвечает по адресу 0x68\r\n");
-    lcd.line(0, "MPU6050 ERROR");
     digitalWrite(PIN_LED_R, HIGH);
     while (true) delay(100);
   }
-  if (!lcd.ok) serialOut.str("(экран LCD 0x27 не найден — работаем без него)\r\n");
   help();
   newShift();
 }
 
 void loop() {
-  static uint32_t next = 0, lastLcd = 0, lastT = 0;
+  static uint32_t next = 0, lastT = 0;
   uint32_t now = millis();
   buzzTick(now);
 
@@ -546,7 +458,5 @@ void loop() {
     return;
   }
   indicate(box.alert(), now);
-
-  if (now - lastLcd >= 250) { lastLcd = now; drawLcd(s); }
 }
 
