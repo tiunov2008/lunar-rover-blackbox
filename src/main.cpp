@@ -277,6 +277,13 @@ float accHist[16];
 int   accIdx = 0;
 float jerk = 0;
 
+// угол в диапазон −180…180°
+float wrap180(float a) {
+  while (a > 180) a -= 360;
+  while (a < -180) a += 360;
+  return a;
+}
+
 void resetFilter() {
   roll = pitch = accF = jerk = 0;
   for (float& v : accHist) v = 0;
@@ -305,8 +312,11 @@ void process(const Imu& m, float dt, Sample& s) {
   float k = dt / (TILT_FILTER_TAU_S + dt) * trust;
   roll  += w[0] * dt;            // вращение вокруг X
   pitch += -w[1] * dt;           // вращение вокруг Y (+ опускает нос)
-  roll  += k * (accRoll - roll);
+  roll  += k * wrap180(accRoll - roll);
   pitch += k * (accPitch - pitch);
+  roll = wrap180(roll);                       // крен в диапазоне −180…180°
+  if (pitch > 90) pitch = 90;                 // тангаж не больше ±90°
+  if (pitch < -90) pitch = -90;
 
   // Продольное ускорение без гравитации: a_x = a_лин + sin(тангаж)
   float accLin = a[0] - fm_sin(pitch / DEG);
@@ -531,6 +541,10 @@ void loop() {
   process(m, dt, s);
   box.update(s);
   rec.add(s);
+  if (box.overturned()) {           // ровер опрокинулся — смена окончена, сразу отчёт
+    endShift();
+    return;
+  }
   indicate(box.alert(), now);
 
   if (now - lastLcd >= 250) { lastLcd = now; drawLcd(s); }
