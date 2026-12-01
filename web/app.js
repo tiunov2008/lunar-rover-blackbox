@@ -601,6 +601,13 @@ function renderCharts(shift) {
     labels: { minWidth: 44, maxWidth: 44, formatter: (v) => fmtNum(v, digits), style: { fontFamily: 'Geist Mono', fontSize: '11px' } },
   });
 
+  // ось скорости: ноль всегда на делении, ниже нуля только если ровер ехал назад
+  const speedAxis = () => {
+    const up = Math.max(0.05, ...tr.v) * 1.1, down = Math.max(0, ...tr.v.map((q) => -q)) * 1.1;
+    const step = [0.1, 0.2, 0.25, 0.5, 1, 2].find((st) => Math.ceil(up / st) + Math.ceil(down / st) <= 5) || 2;
+    const hi = Math.ceil(up / step), lo = Math.ceil(down / step);
+    return { ...yax(-lo * step, hi * step, step === 0.25 ? 2 : 1), tickAmount: hi + lo };
+  };
   const rollM = span(shift.roll, [shift.th[0]]);
   const pitchM = span(shift.pitch, [shift.th[1]]);
   const accM = span(shift.acc, [shift.th[2], shift.th[3]]);
@@ -615,7 +622,7 @@ function renderCharts(shift) {
     ['chJerk', 150, { series: [{ name: 'Рывок', data: series('jerk') }], yaxis: yax(-jerkM, jerkM, 0),
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[4], 1) } }],
     ['chSpeed', 130, { series: [{ name: 'Скорость', data: ix.map((i, n) => [xs[n], tr.v[i]]) }],
-      yaxis: yax(Math.min(0, -Math.ceil((Math.max(0, ...tr.v.map((q) => -q)) * 1.15) / 0.4) * 0.4), Math.ceil((Math.max(0.05, ...tr.v) * 1.15) / 0.4) * 0.4, 1), annotations: { xaxis: evAnn } }],
+      yaxis: speedAxis(), annotations: { xaxis: evAnn } }],
     ...(tr.hasYaw ? [['chYaw', 130, { series: [{ name: 'Курс', data: ix.map((i, n) => [xs[n], tr.h[i]]) }],
       yaxis: yawAxis(tr.h), annotations: { xaxis: evAnn } }]] : []),
     ['chScore', 130, {
@@ -636,7 +643,8 @@ function renderCharts(shift) {
   $('lblPitch').textContent = `макс. ${fmtNum(max(shift.pitch), 1)}°`;
   $('lblAcc').textContent = `макс. ${fmtNum(max(shift.acc), 2)} g`;
   $('lblJerk').textContent = `макс. ${fmtNum(max(shift.jerk), 1)} g/с`;
-  $('ttlSpeed').textContent = tr.hasDist ? 'Скорость, м/с' : 'Скорость, м/с, оценка по ускорению';
+  $('ttlSpeed').textContent = tr.hasDist ? 'Скорость, м/с, назад со знаком минус'
+    : tr.hasDir ? 'Скорость, м/с, оценка по ускорению, назад со знаком минус' : 'Скорость, м/с, оценка по ускорению';
   const vBack = Math.min(0, ...tr.v);
   $('lblSpeed').textContent = `макс. ${fmtNum(Math.max(...tr.v), 2)} м/с${vBack < -0.005 ? `, назад до ${fmtNum(-vBack, 2)} м/с` : ''}, путь ${fmtNum(tr.total, 1)} м`;
   $('boxYaw').hidden = !tr.hasYaw;
@@ -993,7 +1001,9 @@ function update() {
   rover.setPose(roll, pitch, inWindow ? ev : null);
   const mo = trackAt(shift, shift.track, t);
   rover.setMotion(mo);
-  $('rMove').textContent = `${fmtNum(mo.v, 2)} м/с, ${fmtNum(mo.s, 1)} м`;
+  $('rMove').textContent = mo.v < -0.005
+    ? `назад ${fmtNum(-mo.v, 2)} м/с, ${fmtNum(mo.s, 1)} м`
+    : `${fmtNum(mo.v, 2)} м/с, ${fmtNum(mo.s, 1)} м`;
 
   $('overturned').hidden = !(Math.abs(roll) >= shift.cfg.rolloverRoll || Math.abs(pitch) >= shift.cfg.rolloverPitch);
 

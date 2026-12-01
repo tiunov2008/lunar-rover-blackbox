@@ -44,7 +44,7 @@ export function parseDump(text) {
     th: [],
     hz: 10, nSamples: 0, tFirst: 0, tEnd: 0, ended: false,
     empty: false,
-    t: [], roll: [], pitch: [], acc: [], jerk: [], yaw: [], dist: [],
+    t: [], roll: [], pitch: [], acc: [], jerk: [], yaw: [], dist: [], dir: [],
     events: [],
     summary: null,
     warnings: [],
@@ -80,6 +80,7 @@ export function parseDump(text) {
         // необязательные поля: курс, ° (+ против часовой сверху) и пройденный путь, мм
         shift.yaw.push(f.length > 6 && f[6] !== '' ? num(f[6]) : NaN);
         shift.dist.push(f.length > 7 && f[7] !== '' ? num(f[7]) : NaN);
+        shift.dir.push(f.length > 8 && f[8] !== '' ? num(f[8]) : NaN); // 1 вперёд, -1 назад, 0 стоит
         break;
       }
       case 'E':
@@ -188,6 +189,7 @@ export function buildTrack(shift) {
   const n = shift.t.length;
   const hasYaw = shift.yaw.some(Number.isFinite);
   const hasDist = shift.dist.some((v) => Number.isFinite(v) && v !== 0);
+  const hasDir = shift.dir.some(Number.isFinite);
   const x = new Float64Array(n), z = new Float64Array(n), h = new Float64Array(n);
   const v = new Float64Array(n), s = new Float64Array(n), w = new Float64Array(n);
   // acc в долях g, который датчик намерил при калибровке, то есть земного: ровер катают на Земле
@@ -204,7 +206,19 @@ export function buildTrack(shift) {
       vel = dt ? ds / dt : 0;
     } else {
       const a = Number.isFinite(shift.acc[i]) ? shift.acc[i] * gms : 0;
-      vel = Math.min(TRACK_VMAX, Math.max(0, (vel + a * dt) * Math.exp(-dt / TRACK_TAU_S)));
+      if (hasDir) {
+        // направление от платы: модуль скорости копим по ускорению вдоль хода, знак берём из dir,
+        // поэтому торможение не уводит скорость в минус, а при dir=0 ровер стоит
+        const dir = Math.sign(shift.dir[i] || 0);
+        if (!dir) vel = 0;
+        else {
+          const prev = Math.sign(vel) === dir ? Math.abs(vel) : 0; // сменилось направление: разгон с нуля
+          const mag = Math.min(TRACK_VMAX, Math.max(0, (prev + dir * a * dt) * Math.exp(-dt / TRACK_TAU_S)));
+          vel = dir * mag;
+        }
+      } else {
+        vel = Math.min(TRACK_VMAX, Math.max(0, (vel + a * dt) * Math.exp(-dt / TRACK_TAU_S)));
+      }
       ds = vel * dt;
     }
     const r = (hd * Math.PI) / 180;
@@ -222,7 +236,7 @@ export function buildTrack(shift) {
       v[i] = span > 0 ? (w[hi] - w[lo]) / span : 0; // со знаком: назад меньше нуля
     }
   }
-  return { x, z, h, v, s, w, hasYaw, hasDist, total: path };
+  return { x, z, h, v, s, w, hasYaw, hasDist, hasDir, total: path };
 }
 
 // положение на траектории в момент t с интерполяцией
