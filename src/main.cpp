@@ -194,6 +194,18 @@ bool calibrate() {
   if (n == 0) { serialOut.str("ОШИБКА: при калибровке MPU6050 не прочитан ни разу\r\n"); return false; }
   float g0[3];
   for (int i = 0; i < 3; i++) { g0[i] = sa[i] / n; gyroBias[i] = sw[i] / n; }
+  // Смещение нуля настоящего MPU6050 — единицы °/с. Если при калибровке гироскоп показал
+  // больше GYRO_BIAS_MAX_DPS, ровер в этот момент вращался (или в Wokwi стоят ползунки ROTATION):
+  // такое «смещение» не вычитаем, иначе после остановки фильтр сам «опрокинет» ровер.
+  for (int i = 0; i < 3; i++) {
+    if (fabsf(gyroBias[i]) > GYRO_BIAS_MAX_DPS) {
+      serialOut.str("ВНИМАНИЕ: при калибровке ровер вращался (гироскоп ");
+      serialOut.fix(gyroBias[i], 0);
+      serialOut.str(" °/с) — смещение гироскопа не учтено. Поставьте ровер неподвижно и нажмите «Новая смена».\r\n");
+      gyroBias[0] = gyroBias[1] = gyroBias[2] = 0;
+      break;
+    }
+  }
   float len = sqrtf(g0[0] * g0[0] + g0[1] * g0[1] + g0[2] * g0[2]);
   if (len < 0.05f) {           // датчик «невесом» — оставляем как есть
     gLocal = 1.0f;
