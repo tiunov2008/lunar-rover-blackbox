@@ -1,9 +1,9 @@
-# Wokwi for VS Code: F1 → "Wokwi: Start Simulator"
-# Прошивка firmware/bluepill.elf обновляется сама: GitHub Actions после каждого изменения
-# (достаточно git pull) или PlatformIO → Build у вас.
+# Wokwi for VS Code: F1 → "Wokwi: Start Simulator". Плата — ESP32 DevKit v1 (diagram.json).
+# Прошивка firmware/esp32.bin обновляется сама: GitHub Actions после каждого изменения
+# (достаточно git pull) или PlatformIO → Build у вас. Blue Pill — см. wokwi-bluepill.toml.
 [wokwi]
 version = 1
-elf = "firmware/bluepill.elf"
-firmware = "firmware/bluepill.elf"
+elf = "firmware/esp32.elf"
+firmware = "firmware/esp32.bin"
 # Serial платы доступен по сети для tools/wokwi_dump.py (выгрузка смен в веб)
 rfc2217ServerPort = 4000

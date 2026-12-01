@@ -29,24 +29,27 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install platformio
-      - name: Сборка прошивки для Blue Pill
-        run: pio run -e bluepill
+      - name: Сборка прошивки для ESP32 (основная) и Blue Pill (запасная)
+        run: pio run -e esp32dev -e bluepill
       - name: Папка для wokwi.com (файлы плоско) и проверка, что она собирается без флагов
         run: |
           python tools/make_online.py
-          pio ci wokwi-online --board bluepill_f103c8
+          pio ci wokwi-online --board esp32dev
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware-bluepill
+          name: firmware
           path: |
+            .pio/build/esp32dev/firmware.elf
+            .pio/build/esp32dev/firmware.bin
             .pio/build/bluepill/firmware.elf
-            .pio/build/bluepill/firmware.bin
       - name: Готовая прошивка в репозиторий (firmware/bluepill.elf) — git pull и сразу Wokwi
         if: github.ref == 'refs/heads/main'
         run: |
           mkdir -p firmware
           cp .pio/build/bluepill/firmware.elf firmware/bluepill.elf
           cp .pio/build/bluepill/firmware.bin firmware/bluepill.bin
+          cp .pio/build/esp32dev/firmware.elf firmware/esp32.elf
+          cp .pio/build/esp32dev/firmware.bin firmware/esp32.bin
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           git add firmware wokwi-online

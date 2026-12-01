@@ -1,11 +1,11 @@
 {
   "version": 1,
-  "author": "Lunar rover black box",
+  "author": "Lunar rover black box (ESP32)",
   "editor": "wokwi",
   "parts": [
     {
-      "type": "board-stm32-bluepill",
-      "id": "bp",
+      "type": "wokwi-esp32-devkit-v1",
+      "id": "esp",
       "top": 0,
       "left": 0,
       "attrs": {}
@@ -109,66 +109,66 @@
   "connections": [
     [
       "$serialMonitor:RX",
-      "bp:A9",
+      "esp:TX0",
       "",
       []
     ],
     [
       "$serialMonitor:TX",
-      "bp:A10",
+      "esp:RX0",
       "",
       []
     ],
     [
       "imu:SDA",
-      "bp:B7",
+      "esp:D21",
       "blue",
       []
     ],
     [
       "imu:SCL",
-      "bp:B6",
+      "esp:D22",
       "purple",
       []
     ],
     [
       "imu:VCC",
-      "bp:3V3.1",
+      "esp:3V3",
       "red",
       []
     ],
     [
       "imu:GND",
-      "bp:GND.1",
+      "esp:GND.1",
       "black",
       []
     ],
     [
       "btnEnd:1.l",
-      "bp:A0",
+      "esp:D32",
       "orange",
       []
     ],
     [
       "btnEnd:2.l",
-      "bp:GND.2",
+      "esp:GND.2",
       "black",
       []
     ],
     [
       "btnNew:1.l",
-      "bp:A1",
+      "esp:D33",
       "orange",
       []
     ],
     [
       "btnNew:2.l",
-      "bp:GND.2",
+      "esp:GND.2",
       "black",
       []
     ],
     [
-      "bp:B12",
+      "esp:D25",
       "rG:1",
       "green",
       []
@@ -181,12 +181,12 @@
     ],
     [
       "ledG:C",
-      "bp:GND.3",
+      "esp:GND.1",
       "black",
       []
     ],
     [
-      "bp:B13",
+      "esp:D26",
       "rY:1",
       "gold",
       []
@@ -199,12 +199,12 @@
     ],
     [
       "ledY:C",
-      "bp:GND.3",
+      "esp:GND.1",
       "black",
       []
     ],
     [
-      "bp:B14",
+      "esp:D27",
       "rR:1",
       "red",
       []
@@ -217,19 +217,19 @@
     ],
     [
       "ledR:C",
-      "bp:GND.3",
+      "esp:GND.1",
       "black",
       []
     ],
     [
       "bz:2",
-      "bp:B0",
+      "esp:D14",
       "magenta",
       []
     ],
     [
       "bz:1",
-      "bp:GND.3",
+      "esp:GND.1",
       "black",
       []
     ]

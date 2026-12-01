@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Собирает папку wokwi-online/ для wokwi.com: все файлы плоско, main.cpp → rover.cpp, sketch.ino пустой.
 Онлайн-Wokwi не понимает lib/ и include/, а флаг ENABLE_HWSERIAL2 там не задать — прошивка
-сама работает без второго порта (ESP32 в онлайн-симуляции не нужен).
+собирается для ESP32 DevKit v1 (основная плата).
 Запуск: python tools/make_online.py  (CI делает это сам при каждой сборке)."""
 import json, os, shutil
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
@@ -11,6 +11,10 @@ files = {"src/main.cpp": "rover.cpp", "include/config.h": "config.h",
          "lib/blackbox/blackbox.h": "blackbox.h", "lib/blackbox/blackbox.cpp": "blackbox.cpp",
          "lib/blackbox/recorder.h": "recorder.h", "lib/blackbox/recorder.cpp": "recorder.cpp",
          "lib/blackbox/fastmath.h": "fastmath.h", "diagram.json": "diagram.json"}
+# остальные .cpp из src/ (например, modem.cpp с Wi-Fi) — тоже в проект
+for name in sorted(os.listdir(os.path.join(root, "src"))):
+    if name.endswith((".cpp", ".h")) and name != "main.cpp":
+        files["src/" + name] = name
 for src, dst in files.items():
     with open(os.path.join(root, src), encoding="utf-8") as f:
         text = f.read()

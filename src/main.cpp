@@ -1,8 +1,12 @@
 // =====================================================================
 //  «Лунный автопилот» — бортовой чёрный ящик ровера
-//  Плата: STM32F103C8 «Blue Pill» (Arduino / STM32duino), датчик MPU6050
+//  Плата: ESP32 DevKit v1 (основная) или STM32F103C8 «Blue Pill» — одна и та же прошивка,
+//  платозависимые места помечены #ifdef ARDUINO_ARCH_ESP32. Датчик MPU6050.
 //
-//  Подключение (как в diagram.json):
+//  ESP32 (diagram.json): SDA 21, SCL 22, кнопки «Завершить» 32 / «Новая» 33,
+//    светодиоды 25 / 26 / 27, зуммер 14, Serial — USB. Wi-Fi и хранение смен — src/modem.cpp.
+//
+//  Blue Pill (diagram-bluepill.json):
 //    MPU6050  SDA → PB7, SCL → PB6 (I2C1), адрес 0x68, питание 3.3 В
 //    Кнопка «Завершить смену»  PA0 → GND   (в Wokwi также клавиша E)
 //    Кнопка «Новая смена»      PA1 → GND   (в Wokwi также клавиша N)
@@ -26,6 +30,16 @@
 #include "recorder.h"
 
 // ---------- Пины ----------
+#ifdef ARDUINO_ARCH_ESP32
+const uint32_t PIN_BTN_END = 32;
+const uint32_t PIN_BTN_NEW = 33;
+const uint32_t PIN_LED_G   = 25;
+const uint32_t PIN_LED_Y   = 26;
+const uint32_t PIN_LED_R   = 27;
+const uint32_t PIN_BUZZER  = 14;
+const uint32_t PIN_SDA     = 21;
+const uint32_t PIN_SCL     = 22;
+#else
 const uint32_t PIN_BTN_END = PA0;
 const uint32_t PIN_BTN_NEW = PA1;
 const uint32_t PIN_LED_G   = PB12;
@@ -34,6 +48,7 @@ const uint32_t PIN_LED_R   = PB14;
 const uint32_t PIN_BUZZER  = PB0;
 const uint32_t PIN_SDA     = PB7;
 const uint32_t PIN_SCL     = PB6;
+#endif
 
 const uint8_t MPU_ADDR = 0x68;
 
@@ -59,15 +74,28 @@ struct SerialOut : Out {
 BlackBox box;
 Recorder rec;      // бортовой самописец (команда d — выгрузка)
 
+// ---------- Модем (Wi-Fi, хранение смен) — реализуется в src/modem.cpp ----------
+// Здесь пустые «слабые» версии: без modem.cpp прошивка собирается и работает как раньше.
+__attribute__((weak)) void modemSetup() {}
+__attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
+__attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
+void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
+
 // =====================================================================
 //  I2C через стандартную библиотеку Wire (I2C1: PB7 = SDA, PB6 = SCL)
 // =====================================================================
 bool i2cBegin() {
+#ifdef ARDUINO_ARCH_ESP32
+  bool ok = Wire.begin(PIN_SDA, PIN_SCL);
+  Wire.setClock(100000);
+  return ok;
+#else
   Wire.setSDA(PIN_SDA);
   Wire.setSCL(PIN_SCL);
   Wire.begin();
   Wire.setClock(100000);
   return true;
+#endif
 }
 bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
   Wire.beginTransmission(addr);
@@ -86,6 +114,18 @@ bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
   return true;
 }
 
+#ifdef ARDUINO_ARCH_ESP32
+// =====================================================================
+//  Зуммер на ESP32: tone() ядра (аппаратный LEDC)
+// =====================================================================
+static uint32_t bzUntil = 0;      // 0 — звучит, пока не выключат
+bool buzzerBegin(uint32_t) { return true; }
+void buzzOff() { noTone(PIN_BUZZER); bzUntil = 0; }
+void buzz(uint32_t f, uint32_t ms = 0) {
+  tone(PIN_BUZZER, f);
+  bzUntil = ms ? millis() + ms : 0;
+}
+#else
 // =====================================================================
 //  Зуммер: аппаратный ШИМ таймера на пине зуммера, без tone().
 //  Таймер и канал находятся по таблице пинов ядра (PinMap_TIM).
@@ -133,6 +173,8 @@ void buzz(uint32_t f, uint32_t ms = 0) {
   bzTim->CR1 |= TIM_CR1_CEN;
   bzUntil = ms ? millis() + ms : 0;
 }
+
+#endif
 
 void buzzTick(uint32_t now) {
   if (bzUntil && (int32_t)(now - bzUntil) >= 0) buzzOff();
@@ -398,6 +440,7 @@ void endShift() {
   box.endShift(endT);
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
+  modemShiftEnded(box, rec, endT);  // ESP32: сохранить смену во флеш для веб-страницы
 }
 
 void help();
@@ -412,6 +455,8 @@ void command(char c) {
   }
   else if (c == 'h' || c == 'H' || c == '?') help();
 }
+
+void boxCommand(char c) { command(c); }
 
 void help() {
   serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), h — помощь. С ESP32: #e, #n, #d\r\n");
@@ -459,12 +504,14 @@ void setup() {
   }
   help();
   newShift();
+  modemSetup();
 }
 
 void loop() {
   static uint32_t next = 0;
   uint32_t now = millis();
   buzzTick(now);
+  modemLoop();
 
   // Команды: с компьютера — одной буквой, с радиомодема — только с префиксом '#'
   // (свободно висящий RX без ESP32 ловит помехи, и случайный байт не должен закрыть смену)
