@@ -616,6 +616,7 @@ const rover = (() => {
       bb.setFromObject(m);
       const c = bb.getCenter(new THREE.Vector3());
       m.position.set(-c.x, -bb.min.y, -c.z);
+      shock.position.y = bb.max.y - bb.min.y + 0.15; // стрелка толчка над крышей модели
       body.remove(procedural);
       body.add(m);
     });
@@ -664,6 +665,7 @@ const rover = (() => {
     camera.position.set(...p);
     controls.target.set(0, 0.6, 0);
     controls.enableRotate = v === 'free';
+    fan.visible = needle.visible = v === 'front'; // лучи порогов крена читаются только спереди
     controls.update();
   }
   setView('front');
@@ -679,14 +681,14 @@ const rover = (() => {
   resize();
 
   function setPose(roll, pitch, ev) {
-    // крен: + правый борт вниз, вращение вокруг продольной оси (z); тангаж: + нос вверх (вокруг x)
+    // как в прошивке: крен + левый борт выше (левый борт в сцене на +X), тангаж + нос вверх (нос на +Z)
     const r = THREE.MathUtils.degToRad(Number.isFinite(roll) ? roll : 0);
     const p = THREE.MathUtils.degToRad(Number.isFinite(pitch) ? pitch : 0);
-    pivot.rotation.set(-p, 0, -r, 'ZXY');
-    needle.rotation.z = -r;
+    pivot.rotation.set(-p, 0, r, 'ZXY');
+    needle.rotation.z = r;
     if (ev && Number.isFinite(ev.ax)) {
-      // оси ровера: x вперёд, y влево, z вверх (как у MPU6050 на плате); в сцене вперёд это +z
-      const v = new THREE.Vector3(-ev.ay, ev.az - 1, ev.ax);
+      // оси ровера: x вперёд, y влево, z вверх; в сцене вперёд +Z, влево +X, вверх +Y
+      const v = new THREE.Vector3(ev.ay, ev.az - 1, ev.ax);
       if (v.lengthSq() > 1e-4) {
         shock.setDirection(v.normalize());
         shock.visible = true;
