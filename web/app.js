@@ -629,7 +629,7 @@ const rover = (() => {
   controls.enableDamping = true;
   controls.enablePan = false;
   controls.minDistance = 3;
-  controls.maxDistance = 14;
+  controls.maxDistance = 90;
   controls.target.set(0, 0.6, 0);
 
   scene.add(new THREE.HemisphereLight(0xffffff, 0x303236, 1.6));
@@ -782,7 +782,7 @@ const rover = (() => {
   const views = {
     front: { off: [0, 1.5, 7.2], follow: true },
     side: { off: [7.2, 1.5, 0], follow: true },
-    top: { off: [0, 22, 0.01], follow: false },
+    top: { off: [0, 45, 0.01], follow: false },
     free: { off: [4.6, 3.2, 5.2], follow: false },
   };
   let view = 'front';
@@ -795,7 +795,8 @@ const rover = (() => {
     camera.position.copy(target).add(o);
     controls.target.copy(target);
     controls.enableRotate = v === 'free';
-    controls.enableZoom = v !== 'top';
+    controls.enableZoom = true;
+    scene.fog.far = v === 'top' ? 400 : 46; // сверху виден весь след
     fan.visible = needle.visible = v === 'front'; // лучи порогов крена читаются только спереди
     controls.update();
   }
