@@ -1,14 +1,28 @@
 name: build
 
+# Прошивка ровера (ESP32) + тест логики. Страница web/ проверяется отдельно (web.yml),
+# поэтому коммиты только в web/, docs/ и *.md прошивку не пересобирают.
 on:
   push:
+    paths-ignore:
+      - "web/**"
+      - "docs/**"
+      - "**.md"
+      - "start.py"
+      - "start.bat"
+      - "start.sh"
+      - "tools/serve.py"
+      - "tools/wokwi_dump.py"
+      - "tools/check_web.mjs"
+      - ".github/workflows/web.yml"
   pull_request:
   workflow_dispatch:
 
-# сборки идут по очереди: две параллельные не ссорятся при коммите firmware/
+# Один прогон на ветку: новый пуш отменяет идущую сборку, свежая прошивка всё равно
+# соберётся и закоммитится последним прогоном.
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   test-logic:
@@ -17,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Тест штрафной логики на ПК
         run: |
-          g++ -std=c++17 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o bbtest
+          g++ -std=c++17 -O1 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o bbtest
           ./bbtest
 
   firmware:
@@ -26,25 +40,43 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+
+      # Платформа и тулчейн ESP32 (~1 ГБ). Без ~/.platformio/.cache — там лежат скачанные
+      # архивы тех же пакетов, они удваивали кэш (было 2,6 ГБ и 1,5 минуты на распаковку).
+      - name: Кэш PlatformIO (платформа и тулчейн)
+        uses: actions/cache@v4
         with:
-          path: ~/.platformio
-          key: pio-${{ hashFiles('platformio.ini') }}
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-pkg-v2-${{ hashFiles('platformio.ini', 'laser/platformio.ini') }}
+
+      # Объектные файлы прошлой сборки: ядро Arduino не компилируется заново,
+      # пересобираются только изменённые файлы ровера.
+      - name: Кэш сборки (объектные файлы)
+        uses: actions/cache@v4
+        with:
+          path: .pio   # .pio/build — основная, .pio/online — wokwi-online, .pio/zip — архив
+          key: pio-build-v1-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
+          restore-keys: pio-build-v1-${{ hashFiles('platformio.ini') }}-
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install platformio
+      - run: pip install -q platformio esptool
+
       - name: Сборка прошивки для ESP32
         run: pio run -e esp32dev
+
       - name: Единый бинарник ESP32 для прошивки без PlatformIO (загрузчик + разделы + приложение, адрес 0x0)
         run: |
-          pip install -q esptool
           B=.pio/build/esp32dev
           APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
           echo "boot_app0: $APP0"
-          python -m esptool --chip esp32 merge_bin -o $B/esp32-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
+          python -m esptool --chip esp32 merge-bin -o $B/esp32-full.bin --flash-mode dio --flash-freq 40m --flash-size 4MB \
             0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
           ls -la $B/esp32-full.bin
+
       - name: Отдельная прошивка лазера (laser/) — единый бинарник с адреса 0x0
         run: |
           pio run -d laser
@@ -53,32 +85,53 @@ jobs:
           python -m esptool --chip esp32 merge_bin -o laser/laser-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
             0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
           ls -la laser/laser-full.bin
+
       - name: Папка для wokwi.com (файлы плоско) и проверка, что она собирается без флагов
         run: |
           python tools/make_online.py
-          pio ci wokwi-online --board esp32dev
+          pio ci wokwi-online --board esp32dev --build-dir "$GITHUB_WORKSPACE/.pio/online" --keep-build-dir
+
       - name: Архив только с кодом ESP32 для PlatformIO — проверка, что собирается из распакованного вида
         run: |
           python tools/make_esp32_zip.py
           cd dist && rm -rf check && mkdir check && cd check && unzip -q ../lunar-rover-esp32.zip
-          pio run -d lunar-rover-esp32
+          PLATFORMIO_BUILD_DIR="$GITHUB_WORKSPACE/.pio/zip" pio run -d lunar-rover-esp32
+
+      # ELF без отладочной информации: символы для Wokwi остаются, а файл в репозитории
+      # с ~14 МБ становится ~1–2 МБ, и история не раздувается с каждым коммитом CI.
+      - name: Прошивка для Wokwi (firmware/), ELF без отладочной информации
+        run: |
+          mkdir -p firmware
+          cp .pio/build/esp32dev/firmware.bin firmware/esp32.bin
+          cp .pio/build/esp32dev/esp32-full.bin firmware/esp32-full.bin
+          STRIP=$(find ~/.platformio/packages -type f -name 'xtensa-esp32-elf-strip' | head -1)
+          if [ -n "$STRIP" ]; then
+            "$STRIP" --strip-debug -o firmware/esp32.elf .pio/build/esp32dev/firmware.elf
+          else
+            echo "strip не найден, кладу ELF целиком"
+            cp .pio/build/esp32dev/firmware.elf firmware/esp32.elf
+          fi
+          ls -la firmware
+
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
           path: |
             .pio/build/esp32dev/firmware.elf
-            .pio/build/esp32dev/firmware.bin
+            firmware/esp32.bin
+            firmware/esp32-full.bin
+            dist/lunar-rover-esp32.zip
+
       - name: Готовая прошивка в репозиторий (firmware/esp32.bin) — git pull и сразу Wokwi
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         run: |
-          mkdir -p firmware
-          cp .pio/build/esp32dev/firmware.elf firmware/esp32.elf
-          cp .pio/build/esp32dev/firmware.bin firmware/esp32.bin
-          cp .pio/build/esp32dev/esp32-full.bin firmware/esp32-full.bin
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           git add firmware wokwi-online laser/laser-full.bin
           git diff --cached --quiet && exit 0
           git commit -q -m "Прошивка ${GITHUB_SHA::7} [skip ci]"
-          git pull -q --rebase -X theirs origin main
-          git push -q origin HEAD:main
+          for i in 1 2 3; do
+            git pull -q --rebase -X theirs origin main && git push -q origin HEAD:main && exit 0
+            sleep 5
+          done
+          exit 1

@@ -1,0 +1,28 @@
+name: web
+
+# Страница разбора смен (web/): синтаксис модулей, ссылки index.html, разбор демо-смены.
+# Без браузера и без PlatformIO, ~15 секунд.
+on:
+  push:
+    paths:
+      - "web/**"
+      - "tools/check_web.mjs"
+      - ".github/workflows/web.yml"
+  pull_request:
+    paths:
+      - "web/**"
+  workflow_dispatch:
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: node tools/check_web.mjs
