@@ -79,6 +79,7 @@ Recorder rec;      // бортовой самописец (команда d — 
 __attribute__((weak)) void modemSetup() {}
 __attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
 __attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
+__attribute__((weak)) bool modemDumpSaved(Print&) { return false; }   // последняя смена из флеша
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -453,13 +454,17 @@ void command(char c) {
     if (box.ended()) rec.dump(serialOut, box, endT);
     else serialOut.str("Выгрузка доступна после завершения смены: сначала e (кнопка «Завершить смену»), потом d\r\n");
   }
+  else if (c == 'f' || c == 'F') {
+    // последняя сохранённая смена из флеша (ESP32) — после перезагрузки, когда в ОЗУ записи уже нет
+    if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
+  }
   else if (c == 'h' || c == 'H' || c == '?') help();
 }
 
 void boxCommand(char c) { command(c); }
 
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), h — помощь. С ESP32: #e, #n, #d\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
