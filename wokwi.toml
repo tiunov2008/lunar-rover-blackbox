@@ -5,3 +5,5 @@
 version = 1
 elf = "firmware/bluepill.elf"
 firmware = "firmware/bluepill.elf"
+# Serial платы доступен по сети для tools/wokwi_dump.py (выгрузка смен в веб)
+rfc2217ServerPort = 4000
