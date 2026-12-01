@@ -35,6 +35,7 @@ const int MIN_DUTY = 110;          // ниже ~45% мотор TT через L29
 const float STEER_GAIN = 0.8f;     // насколько руль разводит скорости передних колёс
 
 volatile bool     rxNew = false;
+volatile bool     rxWeb = false;   // последняя команда пришла с телефона (веб-пульт), а не по ESP-NOW
 volatile uint32_t rxAt = 0;        // millis() последней команды (0 — ещё не было)
 RcCmd             rx;              // последняя команда (копируется в колбэке)
 portMUX_TYPE      rxMux = portMUX_INITIALIZER_UNLOCKED;
@@ -66,9 +67,24 @@ void onRecv(const esp_now_recv_info_t*, const uint8_t* data, int len) {
   rx = *c;
   rxAt = millis();
   rxNew = true;
+  rxWeb = false;
   portEXIT_CRITICAL(&rxMux);
 }
 }  // namespace
+
+// Команда с телефона (веб-пульт в src/modem.cpp): кладётся туда же, куда пакет радиопульта,
+// и дальше идёт тем же путём: смешение газа и руля, тайм-аут RC_TIMEOUT_MS, стоп при опрокидывании.
+// Счётчики «Н»/«К» не трогаем: кнопки смены телефон шлёт отдельно (boxCommand).
+void driveWeb(int8_t thr, int8_t steer, uint8_t flags) {
+  portENTER_CRITICAL(&rxMux);
+  rx.magic = RC_MAGIC; rx.id = RC_ID;
+  rx.thr = thr; rx.steer = steer; rx.flags = flags;
+  rx.seq++;
+  rxAt = millis();
+  rxNew = true;
+  rxWeb = true;
+  portEXIT_CRITICAL(&rxMux);
+}
 
 void driveStop() {
   for (int i = 0; i < N_MOT; i++) motor(i, 0);
@@ -126,30 +142,32 @@ void driveLoop() {
     if ((int32_t)(now - testUntil) >= 0 || box.overturned()) { testUntil = 0; driveStop(); }
     else { mix(testT, testS); return; }
   }
-  if (!nowOk) return;
   RcCmd c;
-  bool fresh;
+  bool fresh, web;
   uint32_t at;
   portENTER_CRITICAL(&rxMux);
-  c = rx; fresh = rxNew; rxNew = false; at = rxAt;
+  c = rx; fresh = rxNew; rxNew = false; at = rxAt; web = rxWeb;
   portEXIT_CRITICAL(&rxMux);
 
   bool alive = at && now - at <= RC_TIMEOUT_MS;
   if (alive != linkUp) {
     linkUp = alive;
-    Serial.println(alive ? "[пульт] связь есть" : "[пульт] связь потеряна — стоп");
+    Serial.println(alive ? (web ? "[пульт] телефон на связи" : "[пульт] связь есть") : "[пульт] связь потеряна — стоп");
   }
   if (!alive || box.overturned()) { driveStop(); return; }
   if (!fresh) return;
 
   // ответ пульту: он горит «СВЯЗЬ» и знает балл
-  RcAck a{RC_MAGIC, RC_ID, c.seq, (uint8_t)box.score(), (uint8_t)box.alert(), (uint8_t)box.ended()};
-  esp_now_send(BCAST, (const uint8_t*)&a, sizeof(a));
-
-  // кнопки «Н» и «К»: реагируем на изменение счётчика
-  if (!haveCounters) { lastNew = c.nNew; lastEnd = c.nEnd; haveCounters = true; }
-  if (c.nEnd != lastEnd) { lastEnd = c.nEnd; boxCommand('e'); }
-  if (c.nNew != lastNew) { lastNew = c.nNew; driveStop(); boxCommand('n'); return; }
+  if (!web) {
+    if (nowOk) {
+      RcAck a{RC_MAGIC, RC_ID, c.seq, (uint8_t)box.score(), (uint8_t)box.alert(), (uint8_t)box.ended()};
+      esp_now_send(BCAST, (const uint8_t*)&a, sizeof(a));
+    }
+    // кнопки «Н» и «К»: реагируем на изменение счётчика
+    if (!haveCounters) { lastNew = c.nNew; lastEnd = c.nEnd; haveCounters = true; }
+    if (c.nEnd != lastEnd) { lastEnd = c.nEnd; boxCommand('e'); }
+    if (c.nNew != lastNew) { lastNew = c.nNew; driveStop(); boxCommand('n'); return; }
+  }
 
   float k = (c.flags & RC_FAST) ? 1.0f : 0.5f;
   mix(c.thr / 100.0f * k, c.steer / 100.0f * k);
