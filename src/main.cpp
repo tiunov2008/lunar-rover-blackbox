@@ -40,9 +40,9 @@ const uint8_t MPU_ADDR = 0x68;
 // Второй порт — для радиомодема ESP32. В онлайн-Wokwi (wokwi.com) флага сборки нет — работаем без него.
 #ifdef ENABLE_HWSERIAL2
 #define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2 в platformio.ini)
-#define HAVE_RADIO 1
+#define BB_HAVE_RADIO 1
 #else
-#define HAVE_RADIO 0
+#define BB_HAVE_RADIO 0
 #endif
 
 // ---------- Вывод в Serial через интерфейс Out ----------
@@ -50,7 +50,7 @@ const uint8_t MPU_ADDR = 0x68;
 struct SerialOut : Out {
   void str(const char* s) override {
     Serial.print(s);
-#if HAVE_RADIO
+#if BB_HAVE_RADIO
     Radio.print(s);
 #endif
   }
@@ -437,7 +437,7 @@ Button btnEnd{PIN_BTN_END}, btnNew{PIN_BTN_NEW};
 // =====================================================================
 void setup() {
   Serial.begin(115200);
-#if HAVE_RADIO
+#if BB_HAVE_RADIO
   Radio.begin(115200);
 #endif
   pinMode(PIN_BTN_END, INPUT_PULLUP);
@@ -469,7 +469,7 @@ void loop() {
   // Команды: с компьютера — одной буквой, с радиомодема — только с префиксом '#'
   // (свободно висящий RX без ESP32 ловит помехи, и случайный байт не должен закрыть смену)
   while (Serial.available()) command(Serial.read());
-#if HAVE_RADIO
+#if BB_HAVE_RADIO
   static bool radioPrefix = false;
   while (Radio.available()) {
     char c = Radio.read();

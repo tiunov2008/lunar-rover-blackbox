@@ -32,7 +32,7 @@ CI пересобирает её при каждом изменении и пр�
 
 1. Откройте любой пример Blue Pill на wokwi.com, например https://wokwi.com/projects/374772127111874561, и нажмите **Save a copy** (нужен вход в аккаунт).
 2. Замените `sketch.ino` и `diagram.json` содержимым файлов из `wokwi-online/`.
-3. Кнопкой **+** (или «New file») добавьте остальные файлы с теми же именами: `config.h`, `blackbox.h`, `blackbox.cpp`, `recorder.h`, `recorder.cpp`, `fastmath.h`.
+3. Кнопкой **+** (или «New file») добавьте остальные файлы с теми же именами: `rover.cpp`, `config.h`, `blackbox.h`, `blackbox.cpp`, `recorder.h`, `recorder.cpp`, `fastmath.h`.
 4. **Save**, затем **Share** — эта ссылка идёт в сдачу.
 
 ## Запуск в VS Code (Wokwi)
