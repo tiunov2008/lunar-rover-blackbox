@@ -44,7 +44,7 @@ export function parseDump(text) {
     th: [],
     hz: 10, nSamples: 0, tFirst: 0, tEnd: 0, ended: false,
     empty: false,
-    t: [], roll: [], pitch: [], acc: [], jerk: [],
+    t: [], roll: [], pitch: [], acc: [], jerk: [], yaw: [], dist: [],
     events: [],
     summary: null,
     warnings: [],
@@ -77,6 +77,9 @@ export function parseDump(text) {
         if (!Number.isFinite(t)) { shift.warnings.push(`Строка ${i + 1}: не прочитано время`); break; }
         shift.t.push(t); shift.roll.push(num(f[2])); shift.pitch.push(num(f[3]));
         shift.acc.push(num(f[4])); shift.jerk.push(num(f[5]));
+        // необязательные поля: курс, ° (+ против часовой сверху) и пройденный путь, мм
+        shift.yaw.push(f.length > 6 && f[6] !== '' ? num(f[6]) : NaN);
+        shift.dist.push(f.length > 7 && f[7] !== '' ? num(f[7]) : NaN);
         break;
       }
       case 'E':
@@ -174,4 +177,49 @@ export function fmtNum(v, digits = 1) {
   let out = v.toFixed(digits);
   if (/^-0(\.0+)?$/.test(out)) out = out.slice(1);
   return out.replace('.', ',').replace('-', '−');
+}
+
+// Траектория для 3D: курс из yaw, путь из dist (одометрия). Если пути нет, скорость
+// оценивается интегралом продольного ускорения с утечкой: это картинка, а не измерение.
+const TRACK_TAU_S = 10;   // за сколько секунд оценка скорости «забывается»
+const TRACK_VMAX = 1.5;   // м/с, потолок оценки
+
+export function buildTrack(shift) {
+  const n = shift.t.length;
+  const hasYaw = shift.yaw.some(Number.isFinite);
+  const hasDist = shift.dist.some((v) => Number.isFinite(v) && v > 0);
+  const x = new Float64Array(n), z = new Float64Array(n), h = new Float64Array(n);
+  const v = new Float64Array(n), s = new Float64Array(n);
+  // acc в долях g, который датчик намерил при калибровке, то есть земного: ровер катают на Земле
+  const gms = 9.81;
+  let vel = 0, px = 0, pz = 0, path = 0, hd = 0;
+  for (let i = 0; i < n; i++) {
+    const dt = i ? Math.max(0, (shift.t[i] - shift.t[i - 1]) / 1000) : 0;
+    if (hasYaw && Number.isFinite(shift.yaw[i])) hd = shift.yaw[i];
+    let ds;
+    if (hasDist) {
+      const d0 = i ? shift.dist[i - 1] : shift.dist[0];
+      ds = Number.isFinite(shift.dist[i]) && Number.isFinite(d0) ? Math.max(0, (shift.dist[i] - d0) / 1000) : 0;
+      vel = dt ? ds / dt : 0;
+    } else {
+      const a = Number.isFinite(shift.acc[i]) ? shift.acc[i] * gms : 0;
+      vel = Math.min(TRACK_VMAX, Math.max(0, (vel + a * dt) * Math.exp(-dt / TRACK_TAU_S)));
+      ds = vel * dt;
+    }
+    const r = (hd * Math.PI) / 180;
+    px += Math.sin(r) * ds; pz += Math.cos(r) * ds; path += ds;
+    x[i] = px; z[i] = pz; h[i] = hd; v[i] = vel; s[i] = path;
+  }
+  return { x, z, h, v, s, hasYaw, hasDist, total: path };
+}
+
+// положение на траектории в момент t с интерполяцией
+export function trackAt(shift, track, t) {
+  const i = indexAt(shift, t);
+  if (i < 0) return { x: 0, z: 0, h: 0, v: 0, s: 0 };
+  const j = Math.min(i + 1, shift.t.length - 1);
+  const span = shift.t[j] - shift.t[i];
+  const k = span > 0 ? Math.min(1, Math.max(0, (t - shift.t[i]) / span)) : 0;
+  const L = (a) => a[i] + (a[j] - a[i]) * k;
+  return { x: L(track.x), z: L(track.z), h: L(track.h), v: L(track.v), s: L(track.s), i };
 }

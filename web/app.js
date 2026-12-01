@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { GLTFLoader } from './vendor/GLTFLoader.js';
-import { CHANNELS, SEVERITY, DumpError, parseDump, scoreAt, indexAt, valueAt, fmtTime, fmtNum } from './dump.js';
+import { CHANNELS, SEVERITY, DumpError, parseDump, scoreAt, indexAt, valueAt, fmtTime, fmtNum, buildTrack, trackAt } from './dump.js';
 
 const $ = (id) => document.getElementById(id);
 const C = {
@@ -319,6 +319,9 @@ function openShift(shift) {
   renderTrack(shift);
   renderCharts(shift);
   rover.setThresholds(shift);
+  shift.track = shift.track || buildTrack(shift);
+  rover.setTrack(shift.track);
+  $('lMove').textContent = shift.track.hasDist ? 'Скорость и путь' : 'Скорость и путь, оценка';
   update();
 }
 
@@ -634,18 +637,31 @@ const rover = (() => {
   sun.position.set(3, 6, 4);
   scene.add(sun);
 
-  // грунт: тёмный диск с редкой сеткой
-  const ground = new THREE.Mesh(new THREE.CircleGeometry(5, 64), new THREE.MeshStandardMaterial({ color: 0x1d1e21, roughness: 1 }));
+  // грунт: тёмная плоскость с сеткой, едет за ровером; туман прячет край
+  scene.fog = new THREE.Fog(0x222427, 16, 46);
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x1d1e21, roughness: 1 }));
   ground.rotation.x = -Math.PI / 2;
   scene.add(ground);
-  const grid = new THREE.PolarGridHelper(5, 12, 5, 64, 0x2c2e32, 0x2c2e32);
+  const grid = new THREE.GridHelper(80, 80, 0x3a3d42, 0x3a3d42);
   grid.position.y = 0.002;
   scene.add(grid);
 
-  // размеры из config.h: колея 120 мм, база 150 мм, ЦТ 46,7 мм; 1 ед. = 100 мм, увеличено ×1
+  // след ровера: вся траектория смены, видна пройденная часть
+  const trailGeo = new THREE.BufferGeometry();
+  const trail = new THREE.Line(trailGeo, new THREE.LineBasicMaterial({ color: 0x9c9ea3 }));
+  trail.position.y = 0.01;
+  trail.frustumCulled = false;
+  scene.add(trail);
+
+  // rig: положение и курс ровера на грунте; внутри наклоны и лучи порогов
+  const rig = new THREE.Group();
+  scene.add(rig);
+
+  // размеры из config.h: колея 120 мм, база 150 мм; у заготовки 1 ед. = 100 мм
   const track = 1.2, base = 1.5;
+  let unitsPerM = 10;
   const pivot = new THREE.Group(); // вращаемся вокруг точки на грунте под центром
-  scene.add(pivot);
+  rig.add(pivot);
   const body = new THREE.Group();
   pivot.add(body);
 
@@ -668,12 +684,15 @@ const rover = (() => {
   const nose = new THREE.Mesh(new THREE.BoxGeometry(track * 0.5, 0.06, 0.06), acc);
   nose.position.set(0, 0.5, base * 0.48);
   procedural.add(nose);
-  const wheelGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.18, 28);
+  const wheelGeo = new THREE.CylinderGeometry(0.26, 0.26, 0.18, 12); // гранёные, чтобы вращение было видно
   wheelGeo.rotateZ(Math.PI / 2);
+  // колёса: объект, ось вращения и радиус настоящего колеса в метрах (Ø50 мм)
+  let wheels = [];
   for (const sx of [-1, 1]) for (const sz of [-1, 0, 1]) {
     const w = new THREE.Mesh(wheelGeo, dark);
     w.position.set(sx * track / 2, 0.26, sz * base / 2);
     procedural.add(w);
+    wheels.push({ obj: w, axis: 'x', sign: 1, r: 0.025 });
   }
   body.add(procedural);
 
@@ -682,6 +701,17 @@ const rover = (() => {
     if (!r.ok) return;
     new GLTFLoader().load('models/rover.glb', (g) => {
       const m = g.scene;
+      // колёса крутятся вокруг своего центра: переносим начало координат меша в центр колеса
+      const modelWheels = [];
+      m.traverse((o) => {
+        if (!o.isMesh || !/^wheel_/i.test(o.name)) return;
+        o.geometry.computeBoundingBox();
+        const c = o.geometry.boundingBox.getCenter(new THREE.Vector3());
+        const sz = o.geometry.boundingBox.getSize(new THREE.Vector3());
+        o.geometry.translate(-c.x, -c.y, -c.z);
+        o.position.add(c);
+        modelWheels.push({ obj: o, axis: 'z', sign: -1, r: Math.max(sz.x, sz.y) / 2 || 0.025 });
+      });
       m.rotation.y = -Math.PI / 2; // в модели нос смотрит по +X, в сцене вперёд это +Z
       m.updateMatrixWorld(true);
       const bb = new THREE.Box3().setFromObject(m);
@@ -694,6 +724,10 @@ const rover = (() => {
       shock.position.y = bb.max.y - bb.min.y + 0.15; // стрелка толчка над крышей модели
       body.remove(procedural);
       body.add(m);
+      unitsPerM = k; // модель в метрах: k единиц сцены на метр
+      if (modelWheels.length) wheels = modelWheels;
+      rebuildTrail();
+      if (lastMotion) setMotion(lastMotion);
     });
   }).catch(() => {});
 
@@ -702,14 +736,14 @@ const rover = (() => {
   shock.visible = false;
   body.add(shock);
 
-  // пороги крена: лучи из точки опоры, видны в виде спереди
+  // пороги крена: лучи из точки опоры за ровером, видны в виде спереди
   const fan = new THREE.Group();
   fan.position.z = -base * 0.9;
-  scene.add(fan);
+  rig.add(fan);
   const needle = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 2.2, 0)]),
     new THREE.LineBasicMaterial({ color: C.ink }));
   needle.position.z = -base * 0.9;
-  scene.add(needle);
+  rig.add(needle);
 
   function setThresholds(shift) {
     fan.clear();
@@ -730,16 +764,38 @@ const rover = (() => {
     }
   }
 
+  let curTrack = null, lastMotion = null;
+  function setTrack(tr) { curTrack = tr; rebuildTrail(); }
+  function rebuildTrail() {
+    if (!curTrack) return;
+    const n = curTrack.x.length;
+    const pos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      pos[i * 3] = curTrack.x[i] * unitsPerM;
+      pos[i * 3 + 2] = curTrack.z[i] * unitsPerM;
+    }
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    trailGeo.setDrawRange(0, 0);
+  }
+
+  // виды: смещение камеры от ровера; спереди и сбоку крутятся вместе с курсом, сверху и свободно нет
   const views = {
-    front: [0, 1.5, 7.2],
-    side: [7.2, 1.5, 0],
-    free: [4.6, 3.2, 5.2],
+    front: { off: [0, 1.5, 7.2], follow: true },
+    side: { off: [7.2, 1.5, 0], follow: true },
+    top: { off: [0, 22, 0.01], follow: false },
+    free: { off: [4.6, 3.2, 5.2], follow: false },
   };
+  let view = 'front';
+  const tmp = new THREE.Vector3();
   function setView(v) {
-    const p = views[v];
-    camera.position.set(...p);
-    controls.target.set(0, 0.6, 0);
+    view = v;
+    const target = rig.position.clone().add(new THREE.Vector3(0, 0.6, 0));
+    const o = new THREE.Vector3(...views[v].off);
+    if (views[v].follow) o.applyAxisAngle(new THREE.Vector3(0, 1, 0), rig.rotation.y);
+    camera.position.copy(target).add(o);
+    controls.target.copy(target);
     controls.enableRotate = v === 'free';
+    controls.enableZoom = v !== 'top';
     fan.visible = needle.visible = v === 'front'; // лучи порогов крена читаются только спереди
     controls.update();
   }
@@ -771,11 +827,35 @@ const rover = (() => {
     } else shock.visible = false;
   }
 
+  // положение на траектории: x, z в метрах, h курс в градусах, s пройденный путь в метрах
+  function setMotion(mo) {
+    lastMotion = mo;
+    rig.position.set(mo.x * unitsPerM, 0, mo.z * unitsPerM);
+    rig.rotation.y = THREE.MathUtils.degToRad(mo.h);
+    for (const w of wheels) w.obj.rotation[w.axis] = (w.sign * mo.s) / w.r;
+    // сетка и грунт перескакивают на целую клетку, поэтому выглядят бесконечными
+    grid.position.set(Math.round(rig.position.x), 0.002, Math.round(rig.position.z));
+    ground.position.set(rig.position.x, 0, rig.position.z);
+    if (Number.isFinite(mo.i)) trailGeo.setDrawRange(0, mo.i + 1);
+  }
+
   function frame() {
+    const target = tmp.copy(rig.position).add(new THREE.Vector3(0, 0.6, 0));
+    const vw = views[view];
+    if (vw.follow) {
+      const o = new THREE.Vector3(...vw.off).applyAxisAngle(new THREE.Vector3(0, 1, 0), rig.rotation.y);
+      camera.position.copy(target).add(o);
+      controls.target.copy(target);
+    } else {
+      // камера едет за ровером, сохраняя ракурс, который выбрал пользователь
+      const d = target.clone().sub(controls.target);
+      camera.position.add(d);
+      controls.target.copy(target);
+    }
     controls.update();
     renderer.render(scene, camera);
   }
-  return { setThresholds, setView, setPose, frame };
+  return { setThresholds, setTrack, setView, setPose, setMotion, frame };
 })();
 
 /* ---------- плеер ---------- */
@@ -822,6 +902,9 @@ function update() {
   } else card.hidden = true;
   const inWindow = ev && t >= ev.t && t <= ev.t + ev.dur + 1500;
   rover.setPose(roll, pitch, inWindow ? ev : null);
+  const mo = trackAt(shift, shift.track, t);
+  rover.setMotion(mo);
+  $('rMove').textContent = `${fmtNum(mo.v, 2)} м/с, ${fmtNum(mo.s, 1)} м`;
 
   $('overturned').hidden = !(Math.abs(roll) >= shift.cfg.rolloverRoll || Math.abs(pitch) >= shift.cfg.rolloverPitch);
 

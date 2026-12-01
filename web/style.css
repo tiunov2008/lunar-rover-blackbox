@@ -91,10 +91,10 @@ code { font-family: var(--mono); font-size: 13px; }
 .center { flex: 999 1 560px; min-width: 0; padding: 24px 32px 48px; display: flex; flex-direction: column; gap: 16px; }
 
 /* сцена */
-.stage { position: relative; height: 460px; border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
+.stage { position: relative; height: 500px; border-radius: var(--r-lg); background: var(--surface); overflow: hidden; }
 .stage__canvas { position: absolute; inset: 0; }
 .stage__canvas canvas { display: block; width: 100%; height: 100%; }
-.readout { position: absolute; left: 28px; top: 24px; margin: 0; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
+.readout { position: absolute; left: 28px; top: 24px; margin: 0; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
 .readout dt { font-size: 13px; font-weight: 500; color: var(--muted); }
 .readout dd { margin: 0; font-size: 22px; line-height: 30px; }
 .readout dd.big { font-size: 38px; line-height: 44px; }
