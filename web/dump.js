@@ -111,8 +111,13 @@ export function parseDump(text) {
   // Балл по времени: в отсчёты он не пишется, восстанавливаем по «балл после» из E.
   // Штраф копится, пока идёт эпизод, поэтому ступенька ставится на конец эпизода.
   const steps = [{ t: shift.tStart, score: shift.cfg.startScore }];
+  // Балл за смену только убывает. Если эпизоды разных каналов перекрываются, «балл после»
+  // раньше закончившегося эпизода может быть старше штрафа соседнего канала: берём минимум,
+  // чтобы ступенька не прыгала вверх.
+  let cur = shift.cfg.startScore;
   for (const e of [...shift.events].sort((a, b) => (a.t + a.dur) - (b.t + b.dur))) {
-    steps.push({ t: e.t + e.dur, score: e.scoreAfter });
+    if (Number.isFinite(e.scoreAfter)) cur = Math.min(cur, e.scoreAfter);
+    steps.push({ t: e.t + e.dur, score: cur });
   }
   // При опрокидывании отдельной строки E нет: балл 0 только в S. Ставим ступеньку на последний отсчёт.
   if (shift.summary?.overturned) {
