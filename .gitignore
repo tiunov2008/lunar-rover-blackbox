@@ -6,3 +6,4 @@
 shifts/
 serve.log
 dist/
+__pycache__/
