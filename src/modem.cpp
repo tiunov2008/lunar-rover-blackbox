@@ -237,7 +237,7 @@ void modemShiftEnded(const BlackBox& box, uint32_t endT_ms) {
   bool hadRaw = rawOpen;
   if (hadRaw) {
     RawRec e{};
-    e.dms = RAW_END;
+    e.dms = LRR_END;
     e.raw[0] = (int16_t)(endT_ms & 0xFFFF);
     e.raw[1] = (int16_t)(endT_ms >> 16);
     rawFull = false;                           // метку конца пишем, даже если отсчёты обрезаны

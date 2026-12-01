@@ -373,7 +373,7 @@ void newShift() {
   lastSampleT = 0;
   lastRecT = 0;
   RawHeader h;
-  memcpy(h.magic, RAW_MAGIC, 4);
+  memcpy(h.magic, LRR_MAGIC, 4);
   h.version = 1; h.hz = SAMPLE_HZ; h.gLocal = gLocal;
   for (int i = 0; i < 9; i++) h.R[i] = R[i / 3][i % 3];
   for (int i = 0; i < 3; i++) h.gyroBias[i] = gyroBias[i];

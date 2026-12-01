@@ -9,7 +9,7 @@
 //  Файл .raw (little-endian):
 //    RawHeader (64 байта) — калибровка смены
 //    RawRec (16 байт) × N — каждый отсчёт датчика (50 Гц): 800 байт/с, 1 МБ ≈ 21 мин
-//    RawRec с dms = RAW_END — конец смены: endT в raw[0] (младшие 16 бит) и raw[1] (старшие)
+//    RawRec с dms = LRR_END — конец смены: endT в raw[0] (младшие 16 бит) и raw[1] (старшие)
 //  Пересчёт: tools/replay (raw + журнал платы → полная выгрузка DUMP,BEGIN…DUMP,END).
 // =====================================================================
 #pragma once
@@ -17,8 +17,8 @@
 #include <string.h>
 #include "blackbox.h"
 
-static const char RAW_MAGIC[4] = {'L', 'R', 'R', '1'};
-static const uint16_t RAW_END = 0xFFFF;
+static const char LRR_MAGIC[4] = {'L', 'R', 'R', '1'};
+static const uint16_t LRR_END = 0xFFFF;
 
 struct RawHeader {
   char magic[4];
@@ -33,7 +33,7 @@ static_assert(sizeof(RawHeader) == 64, "заголовок сырой запис
 
 struct RawRec {
   int16_t raw[6];       // ax, ay, az, gx, gy, gz — регистры MPU6050
-  uint16_t dms;         // мс от прошлого отсчёта (первый — от начала смены); RAW_END — конец
+  uint16_t dms;         // мс от прошлого отсчёта (первый — от начала смены); LRR_END — конец
   int8_t hint;          // газ пульта, % (NAV_HINT_NONE — пульта нет)
   uint8_t flags;        // пока 0
 };

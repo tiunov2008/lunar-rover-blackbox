@@ -89,7 +89,7 @@ void modemShiftEnded(const BlackBox& box, uint32_t endT) {
   std::lock_guard<std::mutex> lk(rawMx);
   if (!rawCur.empty()) {
     RawRec e{};
-    e.dms = RAW_END;
+    e.dms = LRR_END;
     e.raw[0] = (int16_t)(endT & 0xFFFF);
     e.raw[1] = (int16_t)(endT >> 16);
     rawCur.insert(rawCur.end(), (const uint8_t*)&e, (const uint8_t*)&e + sizeof e);

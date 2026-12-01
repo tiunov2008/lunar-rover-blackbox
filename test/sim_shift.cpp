@@ -107,7 +107,7 @@ int main(int argc, char** argv) {
     if (!calDone) {
       cal.finish();
       calDone = true;
-      memcpy(rs.h.magic, RAW_MAGIC, 4);
+      memcpy(rs.h.magic, LRR_MAGIC, 4);
       rs.h.version = 1; rs.h.hz = SAMPLE_HZ; rs.h.gLocal = cal.g0();
       for (int i = 0; i < 9; i++) rs.h.R[i] = cal.R[i / 3][i % 3];
       for (int i = 0; i < 3; i++) rs.h.gyroBias[i] = cal.bias(i);
@@ -166,7 +166,7 @@ int main(int argc, char** argv) {
     fwrite(&rs.h, sizeof rs.h, 1, r);
     fwrite(rs.recs.data(), sizeof(RawRec), rs.recs.size(), r);
     RawRec e{};
-    e.dms = RAW_END;
+    e.dms = LRR_END;
     e.raw[0] = (int16_t)(t & 0xFFFF);
     e.raw[1] = (int16_t)(t >> 16);
     fwrite(&e, sizeof e, 1, r);

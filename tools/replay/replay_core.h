@@ -37,7 +37,7 @@ struct RawShift {
 inline bool rawParse(const uint8_t* b, size_t n, RawShift& rs, std::string& err) {
   if (n < sizeof(RawHeader)) { err = "файл короче заголовка"; return false; }
   memcpy(&rs.h, b, sizeof(RawHeader));
-  if (memcmp(rs.h.magic, RAW_MAGIC, 4) != 0) { err = "нет метки LRR1 — это не сырая запись смены"; return false; }
+  if (memcmp(rs.h.magic, LRR_MAGIC, 4) != 0) { err = "нет метки LRR1 — это не сырая запись смены"; return false; }
   if (rs.h.version != 1) { err = "неизвестная версия сырой записи " + std::to_string(rs.h.version); return false; }
   size_t p = sizeof(RawHeader);
   uint32_t t = 0;
@@ -46,7 +46,7 @@ inline bool rawParse(const uint8_t* b, size_t n, RawShift& rs, std::string& err)
   for (; p + sizeof(RawRec) <= n; p += sizeof(RawRec)) {
     RawRec r;
     memcpy(&r, b + p, sizeof r);
-    if (r.dms == RAW_END) {
+    if (r.dms == LRR_END) {
       rs.ended = true;
       rs.endT = (uint32_t)(uint16_t)r.raw[0] | (uint32_t)(uint16_t)r.raw[1] << 16;
       p += sizeof(RawRec);
