@@ -90,9 +90,6 @@ bool i2cBegin() {
   return HAL_I2C_Init(&hi2c) == HAL_OK;
 }
 
-bool i2cPresent(uint8_t addr) {
-  return HAL_I2C_IsDeviceReady(&hi2c, addr << 1, 2, 5) == HAL_OK;
-}
 bool i2cWriteByte(uint8_t addr, uint8_t v) {
   return HAL_I2C_Master_Transmit(&hi2c, addr << 1, &v, 1, 5) == HAL_OK;
 }
@@ -174,7 +171,7 @@ struct Lcd {
   void send(uint8_t b, uint8_t rs) { nibble(b & 0xF0, rs); nibble(uint8_t(b << 4), rs); }
   void cmd(uint8_t c) { send(c, 0); if (c < 4) delay(2); }
   void begin() {
-    ok = i2cPresent(LCD_ADDR);
+    ok = i2cWriteByte(LCD_ADDR, 0x08);   // ответил — экран есть
     if (!ok) return;
     delay(50);
     nibble(0x30, 0); delay(5);

@@ -278,15 +278,23 @@ const char* BlackBox::gradeAscii() const {
 void BlackBox::printConfig() {
   if (!out_) return;
   Out& o = *out_;
-  o.str("Пороги (config.h):\r\n");
-  o.str("  крен     предупр/лёгкое/крит: "); o.fix(ROLL_WARN_DEG, 0); o.str("/"); o.fix(ROLL_LIGHT_DEG, 0); o.str("/"); o.fix(ROLL_CRIT_DEG, 0); o.str("°\r\n");
-  o.str("  тангаж   предупр/лёгкое/крит: "); o.fix(PITCH_WARN_DEG, 0); o.str("/"); o.fix(PITCH_LIGHT_DEG, 0); o.str("/"); o.fix(PITCH_CRIT_DEG, 0); o.str("°\r\n");
-  o.str("  разгон   предупр/лёгкое/крит: "); o.fix(ACC_WARN_G, 2); o.str("/"); o.fix(ACC_LIGHT_G, 2); o.str("/"); o.fix(ACC_CRIT_G, 2); o.str(" g\r\n");
-  o.str("  тормоз   предупр/лёгкое/крит: "); o.fix(BRAKE_WARN_G, 2); o.str("/"); o.fix(BRAKE_LIGHT_G, 2); o.str("/"); o.fix(BRAKE_CRIT_G, 2); o.str(" g\r\n");
-  o.str("  рывок    предупр/лёгкое/крит: "); o.fix(JERK_WARN_GPS, 1); o.str("/"); o.fix(JERK_LIGHT_GPS, 1); o.str("/"); o.fix(JERK_CRIT_GPS, 1); o.str(" g/с\r\n");
-  o.str("  опрокидывание (геометрия): крен "); o.fix(rollOverDeg(), 1);
-  o.str("°, тангаж "); o.fix(pitchOverDeg(), 1); o.str("°\r\n");
-  o.str("  ");  o.str(PLANET_NAME); o.str(": 0.30 g = "); o.fix(0.30f * PLANET_G_MS2, 2); o.str(" м/с²\r\n");
+  o.str("Пороги (config.h), предупр./лёгкое/крит.:\r\n");
+  for (uint8_t ch = 0; ch < CH_COUNT; ch++) {
+    float th[4];
+    thresholds(ch, th);
+    o.str("  ");
+    o.pad(channelName(ch), 19);
+    for (int L = 1; L <= 3; L++) {
+      o.fix(th[L], decimalsOf(ch));
+      o.str(L < 3 ? "/" : unitOf(ch));
+    }
+    o.str("\r\n");
+  }
+  o.str("  Опрокидывание: крен ");
+  o.fix(rollOverDeg(), 1);
+  o.str("°, тангаж ");
+  o.fix(pitchOverDeg(), 1);
+  o.str("°\r\n");
 }
 
 void BlackBox::endShift(uint32_t t) {
