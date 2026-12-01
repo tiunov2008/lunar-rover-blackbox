@@ -615,7 +615,7 @@ function renderCharts(shift) {
     ['chJerk', 150, { series: [{ name: 'Рывок', data: series('jerk') }], yaxis: yax(-jerkM, jerkM, 0),
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[4], 1) } }],
     ['chSpeed', 130, { series: [{ name: 'Скорость', data: ix.map((i, n) => [xs[n], tr.v[i]]) }],
-      yaxis: yax(0, Math.ceil((Math.max(0.05, ...tr.v) * 1.15) / 0.4) * 0.4, 1), annotations: { xaxis: evAnn } }],
+      yaxis: yax(Math.min(0, -Math.ceil((Math.max(0, ...tr.v.map((q) => -q)) * 1.15) / 0.4) * 0.4), Math.ceil((Math.max(0.05, ...tr.v) * 1.15) / 0.4) * 0.4, 1), annotations: { xaxis: evAnn } }],
     ...(tr.hasYaw ? [['chYaw', 130, { series: [{ name: 'Курс', data: ix.map((i, n) => [xs[n], tr.h[i]]) }],
       yaxis: yawAxis(tr.h), annotations: { xaxis: evAnn } }]] : []),
     ['chScore', 130, {
@@ -637,7 +637,8 @@ function renderCharts(shift) {
   $('lblAcc').textContent = `макс. ${fmtNum(max(shift.acc), 2)} g`;
   $('lblJerk').textContent = `макс. ${fmtNum(max(shift.jerk), 1)} g/с`;
   $('ttlSpeed').textContent = tr.hasDist ? 'Скорость, м/с' : 'Скорость, м/с, оценка по ускорению';
-  $('lblSpeed').textContent = `макс. ${fmtNum(Math.max(...tr.v), 2)} м/с, путь ${fmtNum(tr.total, 1)} м`;
+  const vBack = Math.min(0, ...tr.v);
+  $('lblSpeed').textContent = `макс. ${fmtNum(Math.max(...tr.v), 2)} м/с${vBack < -0.005 ? `, назад до ${fmtNum(-vBack, 2)} м/с` : ''}, путь ${fmtNum(tr.total, 1)} м`;
   $('boxYaw').hidden = !tr.hasYaw;
   if (tr.hasYaw) $('lblYaw').textContent = `итог ${fmtNum(tr.h[tr.h.length - 1], 0)}°`;
   $('lblScore').textContent = `итог ${shift.summary ? shift.summary.score : scoreAt(shift, shift.tEnd)}`;
@@ -916,7 +917,7 @@ const rover = (() => {
     lastMotion = mo;
     rig.position.set(mo.x * unitsPerM, 0, mo.z * unitsPerM);
     rig.rotation.y = THREE.MathUtils.degToRad(mo.h);
-    for (const w of wheels) w.obj.rotation[w.axis] = (w.sign * mo.s) / w.r;
+    for (const w of wheels) w.obj.rotation[w.axis] = (w.sign * (mo.w ?? mo.s)) / w.r; // w со знаком: назад колёса крутятся обратно
     // сетка и грунт перескакивают на целую клетку, поэтому выглядят бесконечными
     grid.position.set(Math.round(rig.position.x), 0.002, Math.round(rig.position.z));
     ground.position.set(rig.position.x, 0, rig.position.z);
