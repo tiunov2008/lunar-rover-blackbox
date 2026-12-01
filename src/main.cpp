@@ -12,8 +12,8 @@
 //    USART2 PA2/PA3  115200 — то же самое для радиомодема ESP32
 //                    (PA2 → ESP32 GPIO16 RX2, PA3 ← ESP32 GPIO17 TX2, общий GND)
 //
-//  Команды: e — завершить смену, n — новая смена, d — выгрузить запись,
-//           h — помощь
+//  Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения),
+//           h — помощь. С радиомодема — с префиксом: #e, #n, #d
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -37,13 +37,23 @@ const uint32_t PIN_SCL     = PB6;
 
 const uint8_t MPU_ADDR = 0x68;
 
-// Второй порт — для радиомодема ESP32
-#define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2)
+// Второй порт — для радиомодема ESP32. В онлайн-Wokwi (wokwi.com) флага сборки нет — работаем без него.
+#ifdef ENABLE_HWSERIAL2
+#define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2 в platformio.ini)
+#define HAVE_RADIO 1
+#else
+#define HAVE_RADIO 0
+#endif
 
 // ---------- Вывод в Serial через интерфейс Out ----------
 // Всё, что печатает ящик, уходит в оба порта: USB и радиомодем
 struct SerialOut : Out {
-  void str(const char* s) override { Serial.print(s); Radio.print(s); }
+  void str(const char* s) override {
+    Serial.print(s);
+#if HAVE_RADIO
+    Radio.print(s);
+#endif
+  }
 } serialOut;
 
 BlackBox box;
@@ -359,6 +369,8 @@ void putStr(char*& p, const char* s) { while (*s) *p++ = *s++; *p = 0; }
 uint32_t shiftStart = 0;
 uint32_t endT = 0;   // длительность завершённой смены
 
+uint32_t lastSampleT = 0;   // время прошлого отсчёта датчика (0 — смена только началась)
+
 void newShift() {
   buzzOff();
   digitalWrite(PIN_LED_G, LOW);
@@ -377,6 +389,7 @@ void newShift() {
   serialOut.num(START_SCORE);
   serialOut.str(" баллов\r\n");
   shiftStart = millis();
+  lastSampleT = 0;
 }
 
 void endShift() {
@@ -387,8 +400,21 @@ void endShift() {
   showGrade();
 }
 
+void help();
+
+void command(char c) {
+  if (c == 'e' || c == 'E') endShift();
+  else if (c == 'n' || c == 'N') newShift();
+  else if (c == 'd' || c == 'D') {
+    // выгрузка занимает несколько секунд — во время смены она сорвала бы запись отсчётов
+    if (box.ended()) rec.dump(serialOut, box, endT);
+    else serialOut.str("Выгрузка доступна после завершения смены: сначала e (кнопка «Завершить смену»), потом d\r\n");
+  }
+  else if (c == 'h' || c == 'H' || c == '?') help();
+}
+
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись, h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), h — помощь. С ESP32: #e, #n, #d\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
@@ -411,7 +437,9 @@ Button btnEnd{PIN_BTN_END}, btnNew{PIN_BTN_NEW};
 // =====================================================================
 void setup() {
   Serial.begin(115200);
+#if HAVE_RADIO
   Radio.begin(115200);
+#endif
   pinMode(PIN_BTN_END, INPUT_PULLUP);
   pinMode(PIN_BTN_NEW, INPUT_PULLUP);
   pinMode(PIN_LED_G, OUTPUT);
@@ -434,18 +462,22 @@ void setup() {
 }
 
 void loop() {
-  static uint32_t next = 0, lastT = 0;
+  static uint32_t next = 0;
   uint32_t now = millis();
   buzzTick(now);
 
-  // Команды из Serial
-  while (Serial.available() || Radio.available()) {
-    char c = Serial.available() ? Serial.read() : Radio.read();
-    if (c == 'e' || c == 'E') endShift();
-    else if (c == 'n' || c == 'N') newShift();
-    else if (c == 'd' || c == 'D') rec.dump(serialOut, box, box.ended() ? endT : millis() - shiftStart);
-    else if (c == 'h' || c == 'H' || c == '?') help();
+  // Команды: с компьютера — одной буквой, с радиомодема — только с префиксом '#'
+  // (свободно висящий RX без ESP32 ловит помехи, и случайный байт не должен закрыть смену)
+  while (Serial.available()) command(Serial.read());
+#if HAVE_RADIO
+  static bool radioPrefix = false;
+  while (Radio.available()) {
+    char c = Radio.read();
+    if (c == '#') { radioPrefix = true; continue; }
+    if (radioPrefix) command(c);
+    radioPrefix = false;
   }
+#endif
   if (btnEnd.pressed(now)) endShift();
   if (btnNew.pressed(now)) { newShift(); return; }
 
@@ -460,8 +492,9 @@ void loop() {
     return;
   }
   readFails = 0;
-  float dt = lastT ? (now - lastT) / 1000.0f : 1.0f / SAMPLE_HZ;
-  lastT = now;
+  float dt = lastSampleT ? (now - lastSampleT) / 1000.0f : 1.0f / SAMPLE_HZ;
+  if (dt > 0.1f) dt = 1.0f / SAMPLE_HZ;     // пропуск (новая смена, сбой чтения) — не интегрируем паузу
+  lastSampleT = now;
 
   Sample s;
   s.t_ms = now - shiftStart;

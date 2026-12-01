@@ -150,6 +150,26 @@ int main() {
     printf("--- пример выгрузки (начало) ---\n%s\n", o2.buf.substr(0, 420).c_str());
   }
 
+  // 13. Самописец хранит пик за 100 мс: одиночный рывок 9.5 g/с и торможение −1.8 g не теряются
+  {
+    static Recorder rec;
+    BlackBox b3;
+    StdOut o3; o3.echo = false;
+    b3.begin(&o3);
+    rec.reset();
+    for (uint32_t t = 0; t < 1000; t += 20) {
+      bool spike = (t == 540);
+      Sample s{t, 1, 0, spike ? -1.8f : 0.0f, spike ? 9.5f : 0.1f};
+      rec.add(s);
+    }
+    o3.buf.clear();
+    b3.endShift(1000);
+    o3.buf.clear();
+    rec.dump(o3, b3, 1000);
+    CHECK(o3.buf.find("D,600,1,0,-1.80,9.5") != std::string::npos);
+    CHECK(rec.total() == 10);
+  }
+
   printf("\n%s (%d ошибок)\n", fails ? "ТЕСТЫ НЕ ПРОШЛИ" : "ВСЕ ТЕСТЫ ПРОШЛИ", fails);
   return fails ? 1 : 0;
 }

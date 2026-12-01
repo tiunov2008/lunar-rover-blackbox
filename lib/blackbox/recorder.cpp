@@ -1,5 +1,6 @@
 #include "recorder.h"
 #include <math.h>
+#include <stdlib.h>
 
 int8_t Recorder::clamp8(float v) {
   long r = lroundf(v);
@@ -8,14 +9,35 @@ int8_t Recorder::clamp8(float v) {
   return (int8_t)r;
 }
 
-void Recorder::add(const Sample& s) {
-  const uint32_t period = 1000 / REC_HZ;
-  if (started_ && s.t_ms - lastT_ < period) return;
-  lastT_ = started_ ? lastT_ + period : s.t_ms;   // ровная сетка времени
-  started_ = true;
-  buf_[head_] = Rec{clamp8(s.roll), clamp8(s.pitch), clamp8(s.acc * 100), clamp8(s.jerk * 10)};
+int16_t Recorder::clamp16(float v) {
+  long r = lroundf(v);
+  if (r > 32000) r = 32000;
+  if (r < -32000) r = -32000;
+  return (int16_t)r;
+}
+
+void Recorder::keepPeak(int8_t& cur, int8_t v) { if (abs(v) > abs(cur)) cur = v; }
+void Recorder::keepPeak(int16_t& cur, int16_t v) { if (abs(v) > abs(cur)) cur = v; }
+
+void Recorder::flush() {
+  buf_[head_] = pend_;
   head_ = (uint16_t)((head_ + 1) % REC_SAMPLES);
   count_++;
+  has_ = false;
+}
+
+void Recorder::add(const Sample& s) {
+  const uint32_t period = 1000 / REC_HZ;
+  Rec r{clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10)};
+  if (!has_) { pend_ = r; has_ = true; }
+  else {                                         // копим пик по модулю за окно
+    keepPeak(pend_.roll, r.roll);
+    keepPeak(pend_.pitch, r.pitch);
+    keepPeak(pend_.acc, r.acc);
+    keepPeak(pend_.jerk, r.jerk);
+  }
+  if (!started_) { started_ = true; lastT_ = s.t_ms; flush(); return; }
+  if (s.t_ms - lastT_ >= period) { lastT_ += period; flush(); }   // ровная сетка времени
 }
 
 // Формат выгрузки описан в README («Выгрузка самописца»)
