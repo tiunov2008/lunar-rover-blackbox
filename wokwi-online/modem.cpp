@@ -11,6 +11,13 @@
 //        GET /shifts         [{"id","name","size","mtime"}], новые сверху
 //        GET /shift?id=NAME  текст выгрузки (text/csv)
 //     плюс /status (состояние) и /cmd?c=e|n (закрыть смену / начать новую).
+//  3. Живой режим: GET /live?s=<сессия>&t=<t_ms>  — что нового с прошлого запроса,
+//     строками той же выгрузки (страница опрашивает 4 раза в секунду):
+//        L,<сессия>,<ended 0/1>,<балл>,<t_ms последнего отсчёта>
+//        CFG, TH   — если сессия у страницы другая (новая смена или первый запрос)
+//        D,...     — отсчёты 10 Гц с t > t_ms (в памяти последние LIVE_N, ~6 с)
+//        E,...     — новые и ещё идущие нарушения (номер тот же, страница заменяет)
+//        S,...     — когда смена закрыта
 //     На всех ответах Access-Control-Allow-Origin: * — страница открыта на
 //     ноутбуке (http://localhost:8000) и ходит к 192.168.4.1 кросс-доменно.
 //  Сама веб-страница живёт на ноутбуке (web/), ESP32 отдаёт только данные.
@@ -45,6 +52,14 @@ static const char* SEQ = "/seq.txt";         // номер последней с
 void boxCommand(char c);                     // из main.cpp: 'e' — закрыть смену, 'n' — новая
 
 static WebServer web(80);
+
+// ---------- Живой режим: кольцо последних отсчётов ----------
+static const int LIVE_N = 64;                // 6,4 с при 10 Гц: хватит, даже если страница отстала
+struct LiveRec { uint32_t t; float roll, pitch, acc, jerk, yaw, dist; int8_t dir; };
+static LiveRec live[LIVE_N];
+static int liveHead = 0, liveCount = 0;
+static uint32_t liveSess = 0, liveLastT = 0;
+static const BlackBox* liveBox = nullptr;
 static bool fsOk = false;
 static String lastEvent = "смен ещё не было";
 
@@ -134,6 +149,23 @@ void modemShiftEnded(const BlackBox& box, const Recorder& rec, uint32_t endT_ms)
   Serial.printf("[wifi] %s во флеш за %lu мс\r\n", lastEvent.c_str(), (unsigned long)(millis() - t0));
 }
 
+// ---------- Вызывается из main.cpp на каждом отсчёте ----------
+void modemSample(const BlackBox& box, const Sample& s) {
+  if (!liveBox || s.t_ms < liveLastT || liveCount == 0) { liveSess++; liveCount = 0; liveHead = 0; }  // новая смена
+  liveBox = &box;
+  if (liveCount && s.t_ms - liveLastT < 100) return;   // датчик чаще, странице хватит 10 Гц
+  liveLastT = s.t_ms;
+  live[liveHead] = { s.t_ms, s.roll, s.pitch, s.acc, s.jerk, s.yaw, s.dist_mm, s.dir };
+  liveHead = (liveHead + 1) % LIVE_N;
+  if (liveCount < LIVE_N) liveCount++;
+}
+
+// Out, который копит текст в String (для строк CFG/TH/E/S)
+struct StrOut : Out {
+  String s;
+  void str(const char* p) override { s += p; }
+};
+
 // ---------- Веб-API ----------
 static void cors() {
   web.sendHeader("Access-Control-Allow-Origin", "*");
@@ -194,6 +226,37 @@ static void handleCmd() {
   boxCommand(c[0]);
 }
 
+// /live?s=<сессия>&t=<t_ms>: см. п. 3 в шапке файла
+static void handleLive() {
+  StrOut o;
+  if (!liveBox) { cors(); web.send(200, "text/plain; charset=utf-8", "L,0,0,0,0\r\n"); return; }
+  const BlackBox& box = *liveBox;
+  bool fresh = (uint32_t)web.arg("s").toInt() != liveSess;
+  long since = fresh ? -1 : web.arg("t").toInt();
+  o.s.reserve(fresh ? 4096 : 512);
+  o.str("L,"); o.num((long)liveSess); o.str(","); o.num(box.ended()); o.str(",");
+  o.num(box.score()); o.str(","); o.num((long)liveLastT); o.str("\r\n");
+  if (fresh) box.printConfigCsv(o);
+  int first = (liveHead - liveCount + LIVE_N) % LIVE_N;
+  for (int k = 0; k < liveCount; k++) {
+    const LiveRec& r = live[(first + k) % LIVE_N];
+    if ((long)r.t <= since) continue;
+    o.str("D,"); o.num((long)r.t);
+    o.str(","); o.fix(r.roll, 1);  o.str(","); o.fix(r.pitch, 1);
+    o.str(","); o.fix(r.acc, 2);   o.str(","); o.fix(r.jerk, 1);
+    o.str(","); o.num(lroundf(r.yaw)); o.str(","); o.num(lroundf(r.dist));
+    o.str(","); o.num(r.dir); o.str("\r\n");
+  }
+  // нарушения: при первом запросе все, дальше начатые после since или ещё идущие (штраф растёт)
+  for (int i = 0; i < box.eventCount(); i++) {
+    const Event& e = box.event(i);
+    if (fresh || (long)(e.t_ms + e.dur_ms) + 3000 > since) box.printEventCsv(o, i);
+  }
+  if (box.ended()) box.printSummaryCsv(o);
+  cors();
+  web.send(200, "text/plain; charset=utf-8", o.s);
+}
+
 // Корень: короткая страница, чтобы с телефона проверить модем и скачать CSV
 static void handleRoot() {
   uint32_t nos[64];
@@ -247,6 +310,7 @@ void modemSetup() {
   web.on("/shift", handleShift);
   web.on("/status", handleStatus);
   web.on("/cmd", handleCmd);
+  web.on("/live", handleLive);
   web.onNotFound([] { sendJson(404, "{\"error\":\"нет такого адреса\"}"); });
   web.begin();
 #else
