@@ -6,6 +6,8 @@
     python tools/serve.py 8080       # другой порт
     python tools/serve.py --live shifts/smena.csv   # живой режим без платы: смена из файла
                                                      # «идёт» заново в реальном времени по /live
+Без --live /live отдаёт живой поток из shifts/.live.csv, который пишет tools/wokwi_dump.py
+(Wokwi или плата по USB): страница показывает идущую смену.
 
 Раздаёт папку web/ и отдаёт смены из shifts/ тем же API, что будет у ESP32:
     GET /shifts         список смен JSON: [{"id", "name", "size", "mtime"}], новые сверху
@@ -38,6 +40,34 @@ def load_live(path):
     e = [l for l in lines if l.startswith("E,")]
     s = [l for l in lines if l.startswith("S,")]
     return cfg, d, e, s[-1] if s else None
+
+
+def live_from_file(sess, since):
+    """Живой поток от wokwi_dump.py: файл .live.csv с строками L/CFG/TH/D/E/S текущей смены."""
+    p = os.path.join(SHIFTS, ".live.csv")
+    if not os.path.isfile(p) or time.time() - os.path.getmtime(p) > 30:
+        return None   # поток давно молчит: старый файл не выдаём за идущую смену
+    lines = [l.strip() for l in open(p, encoding="utf-8") if l.strip()]
+    heads = [l for l in lines if l.startswith("L,")]
+    if not heads:
+        return None
+    head = heads[-1].split(",")
+    d = [l for l in lines if l.startswith("D,")]
+    if d:   # время последнего отсчёта, а не секундного заголовка
+        head[4] = d[-1].split(",")[1]
+    fresh = sess != head[1]
+    since = -1 if fresh else since
+    out = [",".join(head)]
+    if fresh:
+        out += [l for l in lines if l.startswith(("CFG,", "TH,"))]
+    out += [l for l in d if int(l.split(",")[1]) > since]
+    ev = {}
+    for l in lines:
+        if l.startswith("E,"):
+            ev[l.split(",")[1]] = l          # последнее состояние каждого нарушения
+    out += list(ev.values())
+    out += [l for l in lines if l.startswith("S,")][-1:]
+    return "\r\n".join(out) + "\r\n"
 
 
 def live_response(sess, since):
@@ -95,16 +125,18 @@ class Handler(SimpleHTTPRequestHandler):
             if os.path.isdir(SHIFTS):
                 for name in os.listdir(SHIFTS):
                     p = os.path.join(SHIFTS, name)
-                    if name.lower().endswith((".csv", ".txt")) and os.path.isfile(p):
+                    if name.lower().endswith((".csv", ".txt")) and not name.startswith(".") and os.path.isfile(p):
                         st = os.stat(p)
                         items.append({"id": name, "name": name, "size": st.st_size, "mtime": int(st.st_mtime)})
             items.sort(key=lambda x: x["mtime"], reverse=True)
             return self.send_json(200, items)
         if url.path == "/live":
-            if not LIVE:
-                return self.send_json(404, {"error": "живой режим: запустите с ключом --live файл.csv"})
             q = parse_qs(url.query)
-            body = live_response((q.get("s") or [""])[0], int((q.get("t") or ["-1"])[0] or -1)).encode("utf-8")
+            sess, since = (q.get("s") or [""])[0], int((q.get("t") or ["-1"])[0] or -1)
+            text = live_response(sess, since) if LIVE else live_from_file(sess, since)
+            if text is None:
+                return self.send_json(404, {"error": "живой поток не идёт: запустите tools/wokwi_dump.py или serve.py --live файл.csv"})
+            body = text.encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))

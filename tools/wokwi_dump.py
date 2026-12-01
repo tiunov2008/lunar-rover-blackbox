@@ -10,6 +10,8 @@ Wokwi в VS Code отдаёт Serial платы по сети (rfc2217ServerPort
 Запуск (сначала запустите симулятор):
     pip install pyserial
     python tools/wokwi_dump.py
+Живой режим: скрипт сам включает поток платы (команда l) и пишет его в shifts/.live.csv,
+а tools/serve.py отдаёт его странице по /live: смену видно, пока она идёт.
 Клавиши в окне скрипта: e + Enter — завершить смену, n — новая, d — выгрузить,
 f — последняя смена из флеша ESP32, q — выход.
 
@@ -26,6 +28,8 @@ except ImportError:
 
 URL = os.environ.get("WOKWI_SERIAL", "rfc2217://localhost:4000")
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shifts")
+LIVE_FILE = os.path.join(OUT, ".live.csv")   # живой поток текущей смены для serve.py /live
+LIVE_TAGS = ("L,", "CFG,", "TH,", "D,", "E,", "S,")
 
 
 REAL = "://" not in URL   # COM5, /dev/ttyUSB0 — настоящая плата по USB, а не Wokwi
@@ -70,12 +74,21 @@ def main():
     threading.Thread(target=keys, daemon=True).start()
 
     buf, dump = b"", None
+    live_sess, live_seen, live_asks, live_ask_t = None, False, 0, 0.0
+    live_f = None
     while not stop:
+        # живой поток: включаем командой l, пока плата не пришлёт L (повтор раз в 3 с, не больше 3 раз:
+        # l переключает, и лишняя команда выключила бы уже идущий поток)
+        if not live_seen and live_asks < 3 and time.time() - live_ask_t > 3:
+            port.write(b"l")
+            live_asks += 1
+            live_ask_t = time.time()
         try:
             buf += port.read(4096)
         except Exception:
             print("Связь с симулятором потеряна, переподключаюсь…")
             port = connect()
+            live_seen, live_asks, live_ask_t = False, 0, 0.0
             continue
         while b"\n" in buf:
             raw, buf = buf.split(b"\n", 1)
@@ -92,6 +105,18 @@ def main():
             if line.startswith("DUMP,BEGIN"):
                 dump = [line]
                 continue
+            if line.startswith(LIVE_TAGS):
+                if line.startswith("L,"):
+                    live_seen = True
+                    sess = line.split(",")[1]
+                    if sess != live_sess or live_f is None:   # новая смена — файл заново
+                        live_sess = sess
+                        if live_f:
+                            live_f.close()
+                        live_f = open(LIVE_FILE, "w", encoding="utf-8")
+                if live_f:
+                    live_f.write(line + "\n")
+                    live_f.flush()
             if not line.startswith(("D,", "L,")):   # живой поток (команда l) в консоль не сыплем
                 print(line)
             if line.startswith("S,"):          # смена закрыта — забираем запись

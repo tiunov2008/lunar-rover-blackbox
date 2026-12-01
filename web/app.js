@@ -75,7 +75,10 @@ async function loadDemo() {
   }
 }
 
+const usb = { port: null, writer: null, stop: null };
+
 async function loadSerial() {
+  if (usb.port) { usb.stop?.(); return; } // идёт живой поток: кнопка его выключает
   if (!('serial' in navigator)) {
     showError('Этот браузер не умеет работать с USB-портом. Откройте страницу в Chrome или Edge через http://localhost.');
     return;
@@ -89,45 +92,90 @@ async function loadSerial() {
     return;
   }
   const btns = document.querySelectorAll('[data-action="serial"]');
-  btns.forEach((b) => { b.disabled = true; b.dataset.txt = b.textContent; b.textContent = 'Жду выгрузку с платы…'; });
-  try { await readSerialDump(port); } finally {
-    btns.forEach((b) => { b.disabled = false; b.textContent = b.dataset.txt; });
+  const label = (txt, busy) => btns.forEach((b) => { b.dataset.txt ||= b.textContent; b.disabled = busy; b.textContent = txt || b.dataset.txt; });
+  label('Жду выгрузку с платы…', true);
+  try { await serialSession(port, label); } finally {
+    label('', false);
+    usb.port = null; usb.stop = null;
   }
 }
 
-async function readSerialDump(port) {
+// Плата по USB: если смена закрыта, забираем выгрузку (команда d). Если идёт, включаем живой
+// поток (команда l), а когда смену закроют, выключаем его и забираем полную выгрузку.
+async function serialSession(port, label) {
   const writer = port.writable.getWriter();
   const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
-  let buf = '';
-  let noDump = false;
-  const timeout = setTimeout(() => reader.cancel(), 20000);
-  // во время смены ящик выгрузку не отдаёт: если начала нет за 4 с, не ждём зря
-  const noBegin = setTimeout(() => { if (!buf.includes('DUMP,BEGIN')) { noDump = true; reader.cancel(); } }, 4000);
+  const send = (c) => writer.write(new TextEncoder().encode(c));
+  let buf = '';      // для выгрузки
+  let tail = '';     // недочитанная строка живого потока
+  let mode = 'dump'; // dump → live → final
+  let stopped = false;
+  let timer = setTimeout(() => { if (!buf.includes('DUMP,BEGIN')) startLive(); }, 4000);
+  let applyAt = 0;
+  usb.port = port;
+  usb.stop = () => { stopped = true; reader.cancel().catch(() => {}); };
+
+  async function startLive() {
+    if (mode !== 'dump') return;
+    mode = 'live';
+    clearTimeout(timer);
+    liveReset(null);
+    live.source = 'вживую по USB';
+    live.autoOpen = true;
+    await send('l');
+    label('Вживую по USB · отключить', false);
+    timer = setTimeout(() => { if (live.sess == null) { stopped = true; reader.cancel().catch(() => {}); } }, 4000);
+  }
+
   try {
-    await writer.write(new TextEncoder().encode('d'));
-    writer.releaseLock();
+    await send('d');
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
-      buf += value;
-      if (/после завершения смены/i.test(buf) && !buf.includes('DUMP,BEGIN')) { noDump = true; break; }
-      if (/DUMP,END\s*$/m.test(buf) && buf.includes('DUMP,BEGIN')) break;
+      if (mode === 'dump' || mode === 'final') {
+        buf += value;
+        if (mode === 'dump' && /после завершения смены/i.test(buf) && !buf.includes('DUMP,BEGIN')) { await startLive(); buf = ''; continue; }
+        if (/DUMP,END\s*$/m.test(buf) && buf.includes('DUMP,BEGIN')) break;
+        continue;
+      }
+      // живой поток: только целые строки
+      tail += value;
+      const cut = tail.lastIndexOf('\n');
+      if (cut < 0) continue;
+      const chunk = tail.slice(0, cut);
+      tail = tail.slice(cut + 1);
+      if (liveFeed(chunk)) {
+        const now = performance.now();
+        if (now - applyAt > 200 || live.ended) { applyAt = now; liveApply(); }
+      }
+      if (live.ended) {
+        // смену закрыли: выключаем поток и забираем полную выгрузку
+        liveApply();
+        mode = 'final';
+        buf = '';
+        await send('l');
+        await new Promise((r) => setTimeout(r, 300));
+        await send('d');
+        clearTimeout(timer);
+        timer = setTimeout(() => reader.cancel().catch(() => {}), 20000);
+      }
     }
   } catch (e) {
-    showError(`Чтение порта прервалось: ${e.message}`);
+    if (!stopped) showError(`Чтение порта прервалось: ${e.message}`);
   } finally {
-    clearTimeout(timeout);
-    clearTimeout(noBegin);
+    clearTimeout(timer);
+    if (mode === 'live' && stopped) { try { await send('l'); } catch {} } // выключить поток на плате
+    try { writer.releaseLock(); } catch {}
     try { await reader.cancel(); } catch {}
     try { reader.releaseLock(); } catch {}
     try { await port.close(); } catch {}
   }
-  if (noDump) {
-    showError('Плата не начала выгрузку. Скорее всего смена ещё идёт: завершите её кнопкой E и нажмите «Плата по USB» снова.');
+  if (mode === 'live') {
+    if (live.sess == null) showError('Плата не отвечает на живой поток. Возможно, прошивка старая: обновите её или завершите смену и нажмите «Плата по USB» снова.');
     return;
   }
   if (!buf.includes('DUMP,END')) {
-    showError('Плата не прислала выгрузку за 20 секунд. Проверьте, что смена завершена и выбран нужный порт.');
+    if (mode === 'dump') showError('Плата не прислала выгрузку за 20 секунд. Проверьте, что выбран нужный порт.');
     return;
   }
   const d = new Date();
@@ -311,7 +359,6 @@ function liveFeed(text) {
       case 'D': {
         const t = +f[1];
         if (t > live.lastT) { live.d.push(line); live.lastT = t; changed = true; }
-        else if (t < live.lastT - 2000 && live.sess === 'usb') { liveReset('usb'); live.d.push(line); live.lastT = t; changed = true; }
         break;
       }
       case 'E': if (live.ev.get(+f[1]) !== line) { live.ev.set(+f[1], line); changed = true; } break;
@@ -402,7 +449,7 @@ async function pollLive() {
   try {
     const q = live.sess == null ? '' : `?s=${encodeURIComponent(live.sess)}&t=${live.lastT}`;
     const r = await fetch(`${base}live${q}`, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
-    if (r.status === 404) return; // старая прошивка без живого режима
+    if (r.status === 404) { live.timer = setTimeout(pollLive, 3000); return; } // потока нет (старая прошивка, нет wokwi_dump.py)
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const text = await r.text();
     if (base !== remote.base) return;
