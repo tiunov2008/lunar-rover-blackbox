@@ -104,6 +104,95 @@
       "attrs": {
         "volume": "0.3"
       }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "mLF",
+      "top": -160,
+      "left": -300,
+      "attrs": {
+        "color": "green",
+        "label": "Левое колесо вперёд (IN1)"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rmLF",
+      "top": -70,
+      "left": -320,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "mLB",
+      "top": -100,
+      "left": -300,
+      "attrs": {
+        "color": "red",
+        "label": "Левое колесо назад (IN2)"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rmLB",
+      "top": -10,
+      "left": -320,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "mRF",
+      "top": -160,
+      "left": -240,
+      "attrs": {
+        "color": "green",
+        "label": "Правое колесо вперёд (IN3)"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rmRF",
+      "top": -70,
+      "left": -260,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-led",
+      "id": "mRB",
+      "top": -100,
+      "left": -240,
+      "attrs": {
+        "color": "red",
+        "label": "Правое колесо назад (IN4)"
+      }
+    },
+    {
+      "type": "wokwi-resistor",
+      "id": "rmRB",
+      "top": -10,
+      "left": -260,
+      "rotate": 90,
+      "attrs": {
+        "value": "220"
+      }
+    },
+    {
+      "type": "wokwi-logic-analyzer",
+      "id": "la",
+      "top": -330,
+      "left": -330,
+      "attrs": {
+        "bufferSize": "100000"
+      }
     }
   ],
   "connections": [
@@ -229,6 +318,108 @@
     ],
     [
       "bz:1",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D16",
+      "rmLF:1",
+      "green",
+      []
+    ],
+    [
+      "rmLF:2",
+      "mLF:A",
+      "green",
+      []
+    ],
+    [
+      "mLF:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D17",
+      "rmLB:1",
+      "red",
+      []
+    ],
+    [
+      "rmLB:2",
+      "mLB:A",
+      "red",
+      []
+    ],
+    [
+      "mLB:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D18",
+      "rmRF:1",
+      "green",
+      []
+    ],
+    [
+      "rmRF:2",
+      "mRF:A",
+      "green",
+      []
+    ],
+    [
+      "mRF:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "esp:D19",
+      "rmRB:1",
+      "red",
+      []
+    ],
+    [
+      "rmRB:2",
+      "mRB:A",
+      "red",
+      []
+    ],
+    [
+      "mRB:C",
+      "esp:GND.1",
+      "black",
+      []
+    ],
+    [
+      "la:D0",
+      "esp:D16",
+      "gray",
+      []
+    ],
+    [
+      "la:D1",
+      "esp:D17",
+      "gray",
+      []
+    ],
+    [
+      "la:D2",
+      "esp:D18",
+      "gray",
+      []
+    ],
+    [
+      "la:D3",
+      "esp:D19",
+      "gray",
+      []
+    ],
+    [
+      "la:GND",
       "esp:GND.1",
       "black",
       []

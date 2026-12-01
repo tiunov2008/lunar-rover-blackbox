@@ -84,7 +84,8 @@ __attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}
 // Ходовая и радиопульт — src/drive.cpp (без него ровер работает как раньше, только ящик)
 __attribute__((weak)) void driveSetup() {}
 __attribute__((weak)) void driveLoop() {}    // каждый loop(), не блокирует
-__attribute__((weak)) void driveStop() {}  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
+__attribute__((weak)) void driveStop() {}
+__attribute__((weak)) void driveTest(char) {}  // пробная езда с клавиатуры: 8 2 4 6, 5 — стоп  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -586,6 +587,7 @@ void command(char c) {
     // последняя сохранённая смена из флеша (ESP32) — после перезагрузки, когда в ОЗУ записи уже нет
     if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
   }
+  else if (c == '8' || c == '2' || c == '4' || c == '6' || c == '5') driveTest(c);
   else if (c == 'l' || c == 'L') {
     liveOn = !liveOn;
     if (liveOn) {
@@ -599,7 +601,7 @@ void command(char c) {
 void boxCommand(char c) { command(c); }
 
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), l — живой поток вкл/выкл, h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), l — живой поток вкл/выкл, 8/2/4/6/5 — пробная езда 1 с (вперёд/назад/влево/вправо/стоп), h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия

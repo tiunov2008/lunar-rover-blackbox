@@ -68,7 +68,7 @@ def main():
             if c == "q":
                 stop = True
                 return
-            if c and c in "endfhl":
+            if c and c in "endfhl82465":
                 port.write(c.encode())
 
     threading.Thread(target=keys, daemon=True).start()

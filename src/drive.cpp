@@ -94,9 +94,39 @@ void driveSetup() {
 #endif
 }
 
+// газ и руль −1…1 → два передних мотора
+void mix(float t, float s) {
+  s *= STEER_GAIN;
+  motor(0, duty(t + s));     // левый передний
+  motor(1, duty(t - s));     // правый передний
+}
+
+// Пробная езда без пульта (Wokwi, проверка проводки): команды в Serial
+// 8 — вперёд, 2 — назад, 4 — влево на месте, 6 — вправо на месте, 5 — стоп. Каждая длится 1 с.
+uint32_t testUntil = 0;
+float testT = 0, testS = 0;
+
+void driveTest(char k) {
+  testT = testS = 0;
+  switch (k) {
+    case '8': testT = 0.6f; break;
+    case '2': testT = -0.6f; break;
+    case '4': testS = -0.8f; break;
+    case '6': testS = 0.8f; break;
+    default: testUntil = 0; driveStop(); Serial.println("[ходовая] стоп"); return;
+  }
+  testUntil = millis() + 1000;
+  if (testUntil == 0) testUntil = 1;
+  Serial.printf("[ходовая] проба 1 с: газ %+.1f, руль %+.1f\r\n", testT, testS);
+}
+
 void driveLoop() {
-  if (!nowOk) return;
   uint32_t now = millis();
+  if (testUntil) {                                         // идёт пробная езда с клавиатуры
+    if ((int32_t)(now - testUntil) >= 0 || box.overturned()) { testUntil = 0; driveStop(); }
+    else { mix(testT, testS); return; }
+  }
+  if (!nowOk) return;
   RcCmd c;
   bool fresh;
   uint32_t at;
@@ -122,8 +152,6 @@ void driveLoop() {
   if (c.nNew != lastNew) { lastNew = c.nNew; driveStop(); boxCommand('n'); return; }
 
   float k = (c.flags & RC_FAST) ? 1.0f : 0.5f;
-  float t = c.thr / 100.0f * k, s = c.steer / 100.0f * k * STEER_GAIN;
-  motor(0, duty(t + s));     // левый передний
-  motor(1, duty(t - s));     // правый передний
+  mix(c.thr / 100.0f * k, c.steer / 100.0f * k);
 }
 #endif
