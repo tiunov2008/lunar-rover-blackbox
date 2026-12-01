@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Самописец ровера</title>
+<meta name="description" content="Разбор смены лунного ровера по выгрузке бортового самописца">
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.min.js" } }
+</script>
+<script src="vendor/apexcharts.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <nav class="rail" aria-label="Смены">
+    <span class="rail__title">Самописец</span>
+    <span class="label">Открытые смены</span>
+    <div id="shiftList" class="shift-list"></div>
+    <div class="rail__actions">
+      <button type="button" class="btn btn--quiet" data-action="open">Открыть файл</button>
+      <button type="button" class="btn btn--quiet" data-action="paste">Вставить текст</button>
+      <button type="button" class="btn btn--quiet" data-action="serial">Плата по USB</button>
+      <button type="button" class="btn btn--quiet" data-action="demo">Демо-смена</button>
+    </div>
+  </nav>
+
+  <main class="main">
+    <section id="empty" class="empty">
+      <div class="drop" id="drop">
+        <h1>Разбор смены ровера</h1>
+        <p>Перетащите сюда файл смены из папки <code>shifts/</code> или выберите способ загрузки.</p>
+        <div class="drop__actions">
+          <button type="button" class="btn btn--primary" data-action="open">Открыть файл</button>
+          <button type="button" class="btn" data-action="paste">Вставить из Serial Monitor</button>
+          <button type="button" class="btn" data-action="serial">Плата по USB</button>
+          <button type="button" class="btn" data-action="demo">Демо-смена</button>
+        </div>
+        <p id="loadError" class="error" role="alert" hidden></p>
+      </div>
+    </section>
+
+    <div id="view" hidden>
+      <header class="head">
+        <h1 id="shiftTitle">Смена</h1>
+        <span id="shiftMeta" class="muted"></span>
+        <span class="grow"></span>
+        <span id="scoreTotal" class="mono score-total"></span>
+        <span id="gradeChip" class="chip"></span>
+        <a id="csvLink" href="#" download="shift.csv">Скачать CSV</a>
+      </header>
+      <p id="warnings" class="warn" hidden></p>
+
+      <div class="body">
+        <div class="center">
+          <section class="stage" aria-label="3D-вид ровера">
+            <div id="three" class="stage__canvas"></div>
+            <dl class="readout">
+              <div><dt>Крен</dt><dd id="rRoll" class="mono big">—</dd></div>
+              <div><dt>Тангаж</dt><dd id="rPitch" class="mono">—</dd></div>
+              <div><dt>Ускорение</dt><dd id="rAcc" class="mono">—</dd></div>
+              <div><dt>Рывок</dt><dd id="rJerk" class="mono">—</dd></div>
+              <div><dt>Балл</dt><dd id="rScore" class="mono">—</dd></div>
+            </dl>
+            <div id="eventCard" class="event-card" hidden></div>
+            <div id="overturned" class="overturn" hidden>Ровер опрокинулся</div>
+            <div class="views" role="group" aria-label="Вид">
+              <button type="button" class="seg is-on" data-view="front">Спереди</button>
+              <button type="button" class="seg" data-view="side">Сбоку</button>
+              <button type="button" class="seg" data-view="free">Свободно</button>
+            </div>
+          </section>
+
+          <section class="player" aria-label="Запись смены">
+            <div id="flags" class="flags"></div>
+            <div class="track" id="track">
+              <svg id="scoreStrip" class="track__svg" viewBox="0 0 1000 100" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <div id="cursor" class="track__cursor"></div>
+              <input id="scrub" class="track__range" type="range" min="0" max="1000" step="1" value="0" aria-label="Время смены">
+            </div>
+            <div class="controls">
+              <button type="button" class="round" id="prevEv" aria-label="К прошлому нарушению"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M6 5v14M18 6l-9 6 9 6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+              <button type="button" class="round round--main" id="play" aria-label="Воспроизвести"><svg id="playIcon" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg></button>
+              <button type="button" class="round" id="nextEv" aria-label="К следующему нарушению"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M18 5v14M6 6l9 6-9 6z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg></button>
+              <span id="clock" class="mono">00:00 / 00:00</span>
+              <span class="grow"></span>
+              <div class="segs" role="group" aria-label="Скорость">
+                <button type="button" class="seg mono is-on" data-speed="1">×1</button>
+                <button type="button" class="seg mono" data-speed="4">×4</button>
+                <button type="button" class="seg mono" data-speed="10">×10</button>
+              </div>
+            </div>
+          </section>
+
+          <section class="charts-block" aria-label="Графики">
+            <div class="block-head">
+              <h2>Графики</h2>
+              <span class="muted small">Наведите курсор, чтобы увидеть значения. Выделите участок мышью, чтобы приблизить, двойной клик возвращает масштаб. Клик переносит плеер в эту точку.</span>
+              <span class="grow"></span>
+              <button type="button" class="btn btn--quiet" id="resetZoom" hidden>Весь масштаб</button>
+              <button type="button" class="btn btn--quiet" id="toggleCharts" aria-expanded="true">Свернуть</button>
+            </div>
+            <div id="charts" class="charts">
+              <div class="chart"><div class="chart__label"><span>Крен, °</span><span id="lblRoll" class="mono muted"></span></div><div class="chart__plot" id="chRoll"></div></div>
+              <div class="chart"><div class="chart__label"><span>Тангаж, °</span><span id="lblPitch" class="mono muted"></span></div><div class="chart__plot" id="chPitch"></div></div>
+              <div class="chart"><div class="chart__label"><span>Продольное ускорение, g</span><span id="lblAcc" class="mono muted"></span></div><div class="chart__plot" id="chAcc"></div></div>
+              <div class="chart"><div class="chart__label"><span>Рывок, g/с</span><span id="lblJerk" class="mono muted"></span></div><div class="chart__plot" id="chJerk"></div></div>
+              <div class="chart"><div class="chart__label"><span>Балл</span><span id="lblScore" class="mono muted"></span></div><div class="chart__plot" id="chScore"></div></div>
+            </div>
+          </section>
+
+          <section class="table-block" aria-label="Нарушения подробно">
+            <div class="block-head"><h2 id="tableTitle">Нарушения</h2></div>
+            <div class="table-wrap">
+              <table class="events">
+                <thead><tr><th>№</th><th>Время</th><th>Нарушение</th><th>Тяжесть</th><th>Пик</th><th>Длительность</th><th>Толчок ax, ay, az, g</th><th class="r">Штраф</th><th class="r">Балл после</th></tr></thead>
+                <tbody id="eventRows"></tbody>
+              </table>
+            </div>
+          </section>
+        </div>
+
+        <aside class="side" aria-label="Замечания">
+          <h2 id="sideTitle">Замечания</h2>
+          <div id="sideList" class="side-list"></div>
+          <div class="side-params">
+            <span class="label">Пороги смены</span>
+            <div id="params"></div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </main>
+</div>
+
+<dialog id="pasteDlg" class="dlg">
+  <form method="dialog" class="dlg__body">
+    <h2>Вставить выгрузку</h2>
+    <p class="muted">Скопируйте из Serial Monitor всё от <code>DUMP,BEGIN</code> до <code>DUMP,END</code>. Можно вставить и весь лог: страница сама найдёт последнюю выгрузку.</p>
+    <label for="pasteText" class="label">Текст выгрузки</label>
+    <textarea id="pasteText" rows="12" spellcheck="false"></textarea>
+    <div class="dlg__actions">
+      <button value="cancel" class="btn">Отмена</button>
+      <button value="ok" class="btn btn--primary" id="pasteOk">Разобрать</button>
+    </div>
+  </form>
+</dialog>
+<input type="file" id="fileInput" accept=".csv,.txt,text/plain,text/csv" hidden multiple>
+<script type="module" src="app.js"></script>
+</body>
+</html>
