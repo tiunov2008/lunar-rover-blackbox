@@ -17,7 +17,7 @@
 
 static const int LASER_PIN = 13;   // D13
 static const int LED_PIN   = 2;    // встроенный синий светодиод
-static const int BOOT_PIN  = 0;    // кнопка BOOT
+static const int BTN_PIN  = 0;    // кнопка BOOT
 
 static const char *AP_SSID = "Laser-ESP32";
 static const char *AP_PASS = "12345678";
@@ -101,7 +101,7 @@ static void setupWeb() {
 void setup() {
   pinMode(LASER_PIN, OUTPUT);
   pinMode(LED_PIN, OUTPUT);
-  pinMode(BOOT_PIN, INPUT_PULLUP);
+  pinMode(BTN_PIN, INPUT_PULLUP);
   apply(false);
   Serial.begin(115200);
   delay(200);
@@ -123,7 +123,7 @@ void loop() {
   // кнопка BOOT: переключение по нажатию (с антидребезгом)
   static bool lastBtn = true;
   static uint32_t tBtn = 0;
-  bool b = digitalRead(BOOT_PIN);
+  bool b = digitalRead(BTN_PIN);
   if (b != lastBtn && millis() - tBtn > 40) {
     tBtn = millis();
     lastBtn = b;
