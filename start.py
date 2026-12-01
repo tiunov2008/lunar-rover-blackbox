@@ -13,7 +13,8 @@
 Команды ящику вводите здесь же: e, n, d + Enter. Выход — q или Ctrl+C (сервер остановится тоже).
 
 Параметры:  python start.py --port 8080      другой порт страницы
-            python start.py --no-wokwi       только страница (смены из shifts/ или с ESP32)
+            python start.py --com COM5       настоящая плата по USB вместо Wokwi (смены тоже пишутся в shifts/)
+            python start.py --no-wokwi       только страница (смены из shifts/ или с ESP32 по Wi-Fi)
 """
 import argparse, os, subprocess, sys, time, webbrowser
 
@@ -33,6 +34,7 @@ def main():
     ap = argparse.ArgumentParser(description="Демо: страница + мост Wokwi")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-wokwi", action="store_true", help="не запускать мост Wokwi")
+    ap.add_argument("--com", help="COM-порт настоящей платы (COM5, /dev/ttyUSB0) вместо Wokwi")
     args = ap.parse_args()
 
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
@@ -53,7 +55,12 @@ def main():
             server.wait()
         else:
             ensure_pyserial()
-            print("Мост Wokwi: запустите симулятор в VS Code (F1 → Wokwi: Start Simulator).")
+            if args.com:
+                env["WOKWI_SERIAL"] = args.com
+                print(f"Плата на {args.com}: вывод ящика здесь, каждая завершённая смена сохраняется в shifts/.")
+                print("Команды: e, n, d, f (последняя смена из флеша) + Enter. Выход — q.")
+            else:
+                print("Мост Wokwi: запустите симулятор в VS Code (F1 → Wokwi: Start Simulator).")
             subprocess.run([PY, os.path.join(ROOT, "tools", "wokwi_dump.py")], cwd=ROOT, env=env)
     except KeyboardInterrupt:
         pass

@@ -10,7 +10,11 @@ Wokwi в VS Code отдаёт Serial платы по сети (rfc2217ServerPort
 Запуск (сначала запустите симулятор):
     pip install pyserial
     python tools/wokwi_dump.py
-Клавиши в окне скрипта: e + Enter — завершить смену, n — новая, d — выгрузить, q — выход.
+Клавиши в окне скрипта: e + Enter — завершить смену, n — новая, d — выгрузить,
+f — последняя смена из флеша ESP32, q — выход.
+
+Настоящая плата по USB вместо Wokwi:  WOKWI_SERIAL=COM5 python tools/wokwi_dump.py
+(или python start.py --com COM5)
 """
 import os, sys, threading, time
 from datetime import datetime
@@ -24,12 +28,26 @@ URL = os.environ.get("WOKWI_SERIAL", "rfc2217://localhost:4000")
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "shifts")
 
 
+REAL = "://" not in URL   # COM5, /dev/ttyUSB0 — настоящая плата по USB, а не Wokwi
+
+
 def connect():
     while True:
         try:
+            if REAL:
+                # DTR/RTS не трогаем: на ESP32 они дёргают EN/BOOT, и плата перезагрузилась бы при подключении
+                p = serial.Serial()
+                p.port, p.baudrate, p.timeout = URL, 115200, 0.2
+                p.dtr = False
+                p.rts = False
+                p.open()
+                return p
             return serial.serial_for_url(URL, baudrate=115200, timeout=0.2)
         except Exception as e:
-            print(f"Жду симулятор на {URL} ({e.__class__.__name__}). Запустите Wokwi: Start Simulator…")
+            if REAL:
+                print(f"Жду плату на {URL} ({e}). Подключите ESP32 по USB и закройте другие программы с этим портом…")
+            else:
+                print(f"Жду симулятор на {URL} ({e.__class__.__name__}). Запустите Wokwi: Start Simulator…")
             time.sleep(2)
 
 
@@ -46,7 +64,7 @@ def main():
             if c == "q":
                 stop = True
                 return
-            if c in "end":
+            if c and c in "endfh":
                 port.write(c.encode())
 
     threading.Thread(target=keys, daemon=True).start()
