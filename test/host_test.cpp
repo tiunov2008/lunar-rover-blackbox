@@ -131,21 +131,29 @@ int main() {
       b2.update(s);
       rec.add(s);
     }
-    CHECK(rec.total() == 50);
+    // пишутся только изменения + пульс раз в секунду: 0, 1000, 2000, 2100 (крен 22°), 3100 (крен 1°), 4100
+    CHECK(rec.total() == 6);
     o2.buf.clear();
     rec.dump(o2, b2, 5000);
     CHECK(o2.buf.find("DUMP,BEGIN,1\r\nCFG,100,") == 0);
-    CHECK(o2.buf.find("H,10,50,0,5000,0") != std::string::npos);
+    CHECK(o2.buf.find("H,10,6,0,5000,0") != std::string::npos);
+    CHECK(o2.buf.find("D,3100,1,") != std::string::npos);
+    CHECK(o2.buf.find("D,1000,1,") != std::string::npos);
+    CHECK(o2.buf.find("D,1100,") == std::string::npos);    // тихое окно не записано
     CHECK(o2.buf.find("D,2100,22,2,-0.12,0.5") != std::string::npos);
     CHECK(o2.buf.find("E,1,2020,0,2,") != std::string::npos);
     CHECK(o2.buf.find(",0.10,0.38,0.92\r\n") != std::string::npos);
     CHECK(o2.buf.find("S,") != std::string::npos);
     CHECK(o2.buf.rfind("DUMP,END\r\n") == o2.buf.size() - 10);
     // кольцо: пишем больше REC_SAMPLES
-    for (uint32_t t = 5000; t < 5000 + (REC_SAMPLES + 20) * 100; t += 100) rec.add(Sample{t, 0, 0, 0, 0});
+    // кольцо: меняющийся крен, чтобы писалось каждое окно
+    for (uint32_t t = 5000; t < 5000 + (REC_SAMPLES + 20) * 100; t += 100) rec.add(Sample{t, (t / 100) % 2 ? 5.0f : 0.0f, 0, 0, 0});
     o2.buf.clear();
     rec.dump(o2, b2, 999999);
-    std::string h = "H,10," + std::to_string(REC_SAMPLES) + "," + std::to_string((50 + 20) * 100) + ",";
+    // всего 6 + REC_SAMPLES + 20 записей, остаются последние REC_SAMPLES: 26 старейших вытеснены,
+    // из них 6 — до t = 5000, значит самая старая оставшаяся — t = 5000 + 20·100
+    uint32_t oldestT = 5000 + 20 * 100;
+    std::string h = "H,10," + std::to_string(REC_SAMPLES) + "," + std::to_string(oldestT) + ",";
     CHECK(o2.buf.find(h) != std::string::npos);
     printf("--- пример выгрузки (начало) ---\n%s\n", o2.buf.substr(0, 420).c_str());
   }

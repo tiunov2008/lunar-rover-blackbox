@@ -19,17 +19,28 @@ int16_t Recorder::clamp16(float v) {
 void Recorder::keepPeak(int8_t& cur, int8_t v) { if (abs(v) > abs(cur)) cur = v; }
 void Recorder::keepPeak(int16_t& cur, int16_t v) { if (abs(v) > abs(cur)) cur = v; }
 
+bool Recorder::same(const Rec& a, const Rec& b) const {
+  return abs(a.roll - b.roll) < REC_DB_DEG && abs(a.pitch - b.pitch) < REC_DB_DEG &&
+         abs(a.acc - b.acc) < REC_DB_ACC_CG && abs(a.jerk - b.jerk) < REC_DB_JERK_DGPS &&
+         abs(a.yaw - b.yaw) < REC_DB_YAW_DEG && a.dist_cm == b.dist_cm;
+}
+
 void Recorder::flush() {
+  pend_.tick = (uint16_t)(lastT_ / (1000 / REC_HZ));
+  has_ = false;
+  // только изменения: тихое окно пропускаем, но не дольше пульса
+  if (count_ > 0 && same(pend_, last_) &&
+      (uint32_t)(pend_.tick - last_.tick) * (1000 / REC_HZ) < REC_KEEPALIVE_MS) return;
+  last_ = pend_;
   buf_[head_] = pend_;
   head_ = (uint16_t)((head_ + 1) % REC_SAMPLES);
   count_++;
-  has_ = false;
 }
 
 void Recorder::add(const Sample& s) {
   const uint32_t period = 1000 / REC_HZ;
   float cm = s.dist_mm / 10.0f;
-  Rec r{clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10),
+  Rec r{0, clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10),
         clamp16(s.yaw), (uint16_t)(cm < 0 ? 0 : cm > 65535 ? 65535 : cm)};
   if (!has_) { pend_ = r; has_ = true; }
   else {                                         // копим пик по модулю за окно
@@ -48,7 +59,8 @@ void Recorder::add(const Sample& s) {
 void Recorder::dump(Out& o, const BlackBox& box, uint32_t now_ms) const {
   uint32_t n = count_ < REC_SAMPLES ? count_ : REC_SAMPLES;
   const uint32_t period = 1000 / REC_HZ;
-  uint32_t first = (count_ > n ? count_ - n : 0) * period;
+  uint32_t idx = count_ > n ? head_ : 0;   // самый старый отсчёт
+  uint32_t first = n ? buf_[idx].tick * period : 0;
   o.str("DUMP,BEGIN,1\r\n");
   box.printConfigCsv(o);
   o.str("H,");
@@ -58,11 +70,10 @@ void Recorder::dump(Out& o, const BlackBox& box, uint32_t now_ms) const {
   o.num((long)now_ms); o.str(",");
   o.num(box.ended()); o.str("\r\n");
   if (n == 0) o.str("DUMP,EMPTY\r\n");
-  uint32_t idx = count_ > n ? head_ : 0;   // самый старый отсчёт
   for (uint32_t i = 0; i < n; i++) {
     const Rec& r = buf_[(idx + i) % REC_SAMPLES];
     o.str("D,");
-    o.num((long)(first + i * period)); o.str(",");
+    o.num((long)r.tick * period); o.str(",");
     o.num(r.roll);  o.str(",");
     o.num(r.pitch); o.str(",");
     o.fix(r.acc / 100.0f, 2); o.str(",");
