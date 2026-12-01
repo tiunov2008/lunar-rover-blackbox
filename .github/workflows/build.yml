@@ -49,7 +49,7 @@ jobs:
           path: |
             ~/.platformio/packages
             ~/.platformio/platforms
-          key: pio-pkg-v2-${{ hashFiles('platformio.ini', 'laser/platformio.ini', 'remote/platformio.ini') }}
+          key: pio-pkg-v2-${{ hashFiles('platformio.ini', 'remote/platformio.ini') }}
 
       # Объектные файлы прошлой сборки: ядро Arduino не компилируется заново,
       # пересобираются только изменённые файлы ровера.
@@ -76,15 +76,6 @@ jobs:
           python -m esptool --chip esp32 merge-bin -o $B/esp32-full.bin --flash-mode dio --flash-freq 40m --flash-size 4MB \
             0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
           ls -la $B/esp32-full.bin
-
-      - name: Отдельная прошивка лазера (laser/) — единый бинарник с адреса 0x0
-        run: |
-          pio run -d laser
-          L=laser/.pio/build/esp32dev
-          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
-          python -m esptool --chip esp32 merge_bin -o laser/laser-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
-            0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
-          ls -la laser/laser-full.bin
 
       - name: Прошивка радиопульта (remote/) — единый бинарник с адреса 0x0
         run: |
@@ -129,7 +120,7 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add firmware wokwi-online laser/laser-full.bin remote/remote-full.bin
+          git add firmware wokwi-online remote/remote-full.bin
           git diff --cached --quiet && exit 0
           git commit -q -m "Прошивка ${GITHUB_SHA::7} [skip ci]"
           for i in 1 2 3; do
