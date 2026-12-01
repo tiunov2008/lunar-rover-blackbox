@@ -39,7 +39,7 @@ const uint8_t MPU_ADDR = 0x68;
 const uint8_t LCD_ADDR = 0x27;
 
 // Второй порт — для радиомодема ESP32
-HardwareSerial Radio(PA3, PA2);   // RX, TX
+#define Radio Serial2          // USART2: PA2 = TX, PA3 = RX (включён флагом ENABLE_HWSERIAL2)
 
 // ---------- Вывод в Serial через интерфейс Out ----------
 // Всё, что печатает ящик, уходит в оба порта: USB и радиомодем
