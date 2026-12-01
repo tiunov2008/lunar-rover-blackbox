@@ -32,6 +32,7 @@
 #include <LittleFS.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include "rc_proto.h"
 #include "blackbox.h"
 #include "recorder.h"
 
@@ -301,7 +302,7 @@ void modemSetup() {
 #if WIFI_ENABLE
 
   WiFi.mode(WIFI_AP);
-  WiFi.softAP(AP_SSID, AP_PASS);
+  WiFi.softAP(AP_SSID, AP_PASS, RC_CHANNEL);   // канал жёстко: на нём же работает радиопульт (ESP-NOW)
   Serial.printf("[wifi] точка \"%s\" (пароль %s), адрес http://%s\r\n", AP_SSID, AP_PASS,
                 WiFi.softAPIP().toString().c_str());
 

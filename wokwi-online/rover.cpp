@@ -81,7 +81,11 @@ __attribute__((weak)) void modemSetup() {}
 __attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
 __attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
 __attribute__((weak)) bool modemDumpSaved(Print&) { return false; }   // последняя смена из флеша
-__attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
+__attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}
+// Ходовая и радиопульт — src/drive.cpp (без него ровер работает как раньше, только ящик)
+__attribute__((weak)) void driveSetup() {}
+__attribute__((weak)) void driveLoop() {}    // каждый loop(), не блокирует
+__attribute__((weak)) void driveStop() {}  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -540,6 +544,7 @@ void newShift() {
   digitalWrite(PIN_LED_G, LOW);
   digitalWrite(PIN_LED_Y, HIGH);
   digitalWrite(PIN_LED_R, LOW);
+  driveStop();                      // калибровка: ровер должен стоять
   serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
   bool ok = calibrate();
   resetFilter();
@@ -641,6 +646,7 @@ void setup() {
   help();
   newShift();
   modemSetup();
+  driveSetup();                     // после modemSetup: ESP-NOW работает поверх уже поднятого Wi-Fi
 }
 
 void loop() {
@@ -648,6 +654,7 @@ void loop() {
   uint32_t now = millis();
   buzzTick(now);
   modemLoop();
+  driveLoop();
 
   // Команды: с компьютера — одной буквой, с радиомодема — только с префиксом '#'
   // (свободно висящий RX без ESP32 ловит помехи, и случайный байт не должен закрыть смену)
