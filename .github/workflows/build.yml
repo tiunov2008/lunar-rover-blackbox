@@ -40,6 +40,11 @@ jobs:
         run: |
           python tools/make_online.py
           pio ci wokwi-online --board esp32dev
+      - name: Архив только с кодом ESP32 для PlatformIO — проверка, что собирается из распакованного вида
+        run: |
+          python tools/make_esp32_zip.py
+          cd dist && rm -rf check && mkdir check && cd check && unzip -q ../lunar-rover-esp32.zip
+          pio run -d lunar-rover-esp32
       - uses: actions/upload-artifact@v4
         with:
           name: firmware

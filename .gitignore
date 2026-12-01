@@ -5,3 +5,4 @@
 .vscode/ipch
 shifts/
 serve.log
+dist/
