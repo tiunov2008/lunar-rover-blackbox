@@ -142,7 +142,7 @@ bool mpuWrite(uint8_t reg, uint8_t val) {
 
 bool mpuBegin() {
   if (!mpuWrite(0x6B, 0x00)) return false;  // PWR_MGMT_1: разбудить
-  mpuWrite(0x1A, 0x03);                     // CONFIG: цифровой ФНЧ ~44 Гц
+  mpuWrite(0x1A, 0x05);                     // CONFIG: цифровой ФНЧ ~10 Гц (срезает толчки грунтозацепов ~15 Гц)
   mpuWrite(0x1B, 0x08);                     // GYRO_CONFIG: ±500 °/с  (65.5 LSB/°/с)
   mpuWrite(0x1C, 0x08);                     // ACCEL_CONFIG: ±4 g     (8192 LSB/g)
   return true;
@@ -271,7 +271,10 @@ void process(const Imu& m, float dt, Sample& s) {
 
   // Продольное ускорение без гравитации: a_x = a_лин + sin(тангаж)
   float accLin = a[0] - fm_sin(pitch / DEG);
-  accF += 0.5f * (accLin - accF);    // лёгкое сглаживание от дребезга
+  // ФНЧ первого порядка, срез ACC_LPF_HZ: манёвр водителя длится доли секунды и дольше,
+  // а дрожь от грунтозацепов (~15 Гц) — это рельеф, за неё не штрафуем
+  static const float accAlpha = 1.0f - expf(-2.0f * 3.14159265f * ACC_LPF_HZ / SAMPLE_HZ);
+  accF += accAlpha * (accLin - accF);
 
   // Рывок: изменение ускорения за окно JERK_WINDOW_S
   float old = accHist[accIdx];
