@@ -85,7 +85,10 @@ async function loadSerial() {
   const writer = port.writable.getWriter();
   const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
+  let noDump = false;
   const timeout = setTimeout(() => reader.cancel(), 20000);
+  // во время смены ящик выгрузку не отдаёт: если начала нет за 4 с, не ждём зря
+  const noBegin = setTimeout(() => { if (!buf.includes('DUMP,BEGIN')) { noDump = true; reader.cancel(); } }, 4000);
   try {
     await writer.write(new TextEncoder().encode('d'));
     writer.releaseLock();
@@ -93,15 +96,21 @@ async function loadSerial() {
       const { value, done } = await reader.read();
       if (done) break;
       buf += value;
+      if (/после завершения смены/i.test(buf) && !buf.includes('DUMP,BEGIN')) { noDump = true; break; }
       if (/DUMP,END\s*$/m.test(buf) && buf.includes('DUMP,BEGIN')) break;
     }
   } catch (e) {
     showError(`Чтение порта прервалось: ${e.message}`);
   } finally {
     clearTimeout(timeout);
+    clearTimeout(noBegin);
     try { await reader.cancel(); } catch {}
     try { reader.releaseLock(); } catch {}
     try { await port.close(); } catch {}
+  }
+  if (noDump) {
+    showError('Плата не начала выгрузку. Скорее всего смена ещё идёт: завершите её кнопкой E и нажмите «Плата по USB» снова.');
+    return;
   }
   if (!buf.includes('DUMP,END')) {
     showError('Плата не прислала выгрузку за 20 секунд. Проверьте, что смена завершена и выбран нужный порт.');

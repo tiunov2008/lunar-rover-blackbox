@@ -114,6 +114,12 @@ export function parseDump(text) {
   for (const e of [...shift.events].sort((a, b) => (a.t + a.dur) - (b.t + b.dur))) {
     steps.push({ t: e.t + e.dur, score: e.scoreAfter });
   }
+  // При опрокидывании отдельной строки E нет: балл 0 только в S. Ставим ступеньку на последний отсчёт.
+  if (shift.summary?.overturned) {
+    const tLast = shift.t.length ? shift.t[shift.t.length - 1] : shift.tEnd;
+    shift.overturnAt = tLast;
+    steps.push({ t: tLast, score: 0 });
+  }
   shift.scoreSteps = steps;
   shift.raw = lines.slice(begin, end + 1).join('\r\n') + '\r\n';
   return shift;
