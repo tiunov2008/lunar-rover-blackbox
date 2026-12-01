@@ -33,8 +33,17 @@
 #include <WebServer.h>
 #include <WiFi.h>
 #include "rc_proto.h"
+// WebSocket для пульта с телефона — библиотека links2004/WebSockets (lib_deps). Где её нет
+// (папка для wokwi.com), телефон ездит через запасной HTTP /drive.
+#if __has_include(<WebSocketsServer.h>)
+#include <WebSocketsServer.h>
+#define PHONE_WS 1
+#else
+#define PHONE_WS 0
+#endif
 #include "blackbox.h"
 #include "recorder.h"
+#include "phone_page.h"
 
 // ---------- Настройки ----------
 // WIFI_ENABLE 0 (в config.h или build_flags) — ящик без Wi-Fi: смены всё равно
@@ -51,8 +60,13 @@ static const char* TMP = "/dump.tmp";
 static const char* SEQ = "/seq.txt";         // номер последней сохранённой смены
 
 void boxCommand(char c);                     // из main.cpp: 'e' — закрыть смену, 'n' — новая
+void driveWeb(int8_t thr, int8_t steer, uint8_t flags);   // из drive.cpp: команда с телефона, путь пульта
+extern BlackBox box;
 
 static WebServer web(80);
+#if PHONE_WS
+static WebSocketsServer ws(81);              // пульт с телефона: команды d,газ,руль,быстро и c,e|n
+#endif
 
 // ---------- Живой режим: кольцо последних отсчётов ----------
 static const int LIVE_N = 64;                // 6,4 с при 10 Гц: хватит, даже если страница отстала
@@ -258,7 +272,60 @@ static void handleLive() {
   web.send(200, "text/plain; charset=utf-8", o.s);
 }
 
-// Корень: короткая страница, чтобы с телефона проверить модем и скачать CSV
+// ---------- Пульт с телефона ----------
+// Страница на «/» (web/phone/index.html, зашита в src/phone_page.h). Команды идут по WebSocket
+// (порт 81) или запасным GET /drive?t=&s=&f=. Обе дороги ведут в driveWeb() — туда же, куда
+// пакеты радиопульта ESP-NOW, поэтому ехать, останавливаться по тайм-ауту и писаться в чёрный
+// ящик всё будет одинаково. Если работают и пульт, и телефон, побеждает последняя команда.
+static String phoneStatus() {
+  return "s," + String(box.score()) + "," + String((int)box.alert()) + "," + String(box.ended() ? 1 : 0);
+}
+
+static int clampPct(long v) { return v > 100 ? 100 : v < -100 ? -100 : (int)v; }
+
+// "d,газ,руль,быстро" (−100…100) или "c,e" / "c,n"
+static void phoneCommand(const char* p) {
+  if (p[0] == 'd' && p[1] == ',') {
+    char* e;
+    long t = strtol(p + 2, &e, 10);
+    long s = *e == ',' ? strtol(e + 1, &e, 10) : 0;
+    long f = *e == ',' ? strtol(e + 1, &e, 10) : 0;
+    driveWeb((int8_t)clampPct(t), (int8_t)clampPct(s), f ? RC_FAST : 0);
+  } else if (p[0] == 'c' && p[1] == ',' && (p[2] == 'e' || p[2] == 'n')) {
+    boxCommand(p[2]);
+  }
+}
+
+#if PHONE_WS
+static void onWs(uint8_t num, WStype_t type, uint8_t* payload, size_t len) {
+  if (type == WStype_TEXT && len < 40) {
+    char b[40];
+    memcpy(b, payload, len);
+    b[len] = 0;
+    phoneCommand(b);
+  } else if (type == WStype_CONNECTED) {
+    String st = phoneStatus();
+    ws.sendTXT(num, st);
+  }
+}
+#endif
+
+static void handlePhone() {
+  web.sendHeader("Cache-Control", "no-store");
+  web.send_P(200, "text/html; charset=utf-8", PHONE_PAGE);
+}
+
+// /drive?t=&s=&f= — то же, что WebSocket, для телефонов, где он не подключился; без t — только состояние
+static void handleDrive() {
+  if (web.hasArg("t")) {
+    String c = "d," + web.arg("t") + "," + web.arg("s") + "," + web.arg("f");
+    phoneCommand(c.c_str());
+  }
+  cors();
+  web.send(200, "text/plain; charset=utf-8", phoneStatus());
+}
+
+// Список смен: короткая страница, чтобы с телефона проверить модем и скачать CSV
 static void handleRoot() {
   uint32_t nos[64];
   int n = listShifts(nos, 64);
@@ -306,7 +373,9 @@ void modemSetup() {
   Serial.printf("[wifi] точка \"%s\" (пароль %s), адрес http://%s\r\n", AP_SSID, AP_PASS,
                 WiFi.softAPIP().toString().c_str());
 
-  web.on("/", handleRoot);
+  web.on("/", handlePhone);                  // пульт для телефона
+  web.on("/files", handleRoot);              // смены во флеше
+  web.on("/drive", handleDrive);
   web.on("/shifts", handleShifts);
   web.on("/shift", handleShift);
   web.on("/status", handleStatus);
@@ -314,6 +383,10 @@ void modemSetup() {
   web.on("/live", handleLive);
   web.onNotFound([] { sendJson(404, "{\"error\":\"нет такого адреса\"}"); });
   web.begin();
+#if PHONE_WS
+  ws.begin();
+  ws.onEvent(onWs);
+#endif
 #else
   Serial.println("[wifi] Wi-Fi выключен (WIFI_ENABLE 0): смены во флеше, забирать по USB");
 #endif
@@ -322,6 +395,15 @@ void modemSetup() {
 void modemLoop() {
 #if WIFI_ENABLE
   web.handleClient();                        // без клиентов — микросекунды
+#if PHONE_WS
+  ws.loop();
+  static uint32_t nextSt = 0;                // состояние телефонам 4 раза в секунду
+  if (ws.connectedClients() && (int32_t)(millis() - nextSt) >= 0) {
+    nextSt = millis() + 250;
+    String st = phoneStatus();
+    ws.broadcastTXT(st);
+  }
+#endif
 #endif
 }
 
