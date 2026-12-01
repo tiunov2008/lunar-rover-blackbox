@@ -3,6 +3,7 @@
 // =====================================================================
 #include "blackbox.h"
 #include <math.h>
+#include "fastmath.h"
 
 // ---------------------------------------------------------------------
 //  Вывод чисел без printf (экономим флеш на STM32C031: всего 32 КБ)
@@ -57,8 +58,8 @@ void Out::pad(const char* s, int width) {
 // ---------------------------------------------------------------------
 static const float DEG = 57.29578f;
 
-float BlackBox::rollOverDeg()  { return atanf((ROVER_TRACK_MM * 0.5f) / ROVER_CG_HEIGHT_MM) * DEG; }
-float BlackBox::pitchOverDeg() { return atanf((ROVER_WHEELBASE_MM * 0.5f) / ROVER_CG_HEIGHT_MM) * DEG; }
+float BlackBox::rollOverDeg()  { return fm_atan2(ROVER_TRACK_MM * 0.5f, ROVER_CG_HEIGHT_MM) * DEG; }
+float BlackBox::pitchOverDeg() { return fm_atan2(ROVER_WHEELBASE_MM * 0.5f, ROVER_CG_HEIGHT_MM) * DEG; }
 
 const char* BlackBox::channelName(uint8_t ch) {
   switch (ch) {

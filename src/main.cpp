@@ -17,10 +17,10 @@
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
 #include <Arduino.h>
-#include <Wire.h>
 #include <math.h>
 #include "config.h"
 #include "blackbox.h"
+#include "fastmath.h"
 
 // ---------- Пины ----------
 const uint8_t PIN_BTN_END = D2;
@@ -41,15 +41,131 @@ struct SerialOut : Out {
 BlackBox box;
 
 // =====================================================================
+//  I2C без библиотеки Wire: HAL в режиме опроса.
+//  Wire + прерывания I2C занимают ~7 КБ, а флеша у C031C6 всего 32 КБ.
+//  Пины берутся из Arduino-разъёма Nucleo (D14 = SDA, D15 = SCL),
+//  поэтому код работает и на других Nucleo-64.
+// =====================================================================
+const uint8_t PIN_SDA = D14;
+const uint8_t PIN_SCL = D15;
+static I2C_HandleTypeDef hi2c;
+
+bool i2cBegin() {
+  PinName sda = digitalPinToPinName(PIN_SDA), scl = digitalPinToPinName(PIN_SCL);
+  I2C_TypeDef* inst = (I2C_TypeDef*)pinmap_peripheral(sda, PinMap_I2C_SDA);
+  if (!inst) return false;
+#if defined(I2C1)
+  if (inst == I2C1) __HAL_RCC_I2C1_CLK_ENABLE();
+#endif
+#if defined(I2C2)
+  if (inst == I2C2) __HAL_RCC_I2C2_CLK_ENABLE();
+#endif
+#if defined(I2C3)
+  if (inst == I2C3) __HAL_RCC_I2C3_CLK_ENABLE();
+#endif
+  pinmap_pinout(sda, PinMap_I2C_SDA);
+  pinmap_pinout(scl, PinMap_I2C_SCL);
+  hi2c.Instance = inst;
+#if defined(I2C_TIMINGR_PRESC)
+  // 100 кГц: шаг ≈ 250 нс, SCL low 5 мкс / high 4 мкс (как в таблице Reference Manual)
+  uint32_t f = HAL_RCC_GetPCLK1Freq();
+  uint32_t presc = (f + 3999999) / 4000000 - 1;
+  if (presc > 15) presc = 15;
+  uint32_t tick = 1000000000UL / (f / (presc + 1));   // нс
+  uint32_t scll = 5000 / tick - 1, sclh = 4000 / tick - 1;
+  uint32_t sdadel = 500 / tick, scldel = 1250 / tick - 1;
+  if (sdadel > 15) sdadel = 15;
+  if (scldel > 15) scldel = 15;
+  hi2c.Init.Timing = (presc << 28) | (scldel << 20) | (sdadel << 16) | (sclh << 8) | scll;
+#else
+  hi2c.Init.ClockSpeed = 100000;
+  hi2c.Init.DutyCycle = I2C_DUTYCYCLE_2;
+#endif
+  hi2c.Init.OwnAddress1 = 0;
+  hi2c.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+  hi2c.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+  hi2c.Init.OwnAddress2 = 0;
+  hi2c.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+  hi2c.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+  return HAL_I2C_Init(&hi2c) == HAL_OK;
+}
+
+bool i2cPresent(uint8_t addr) {
+  return HAL_I2C_IsDeviceReady(&hi2c, addr << 1, 2, 5) == HAL_OK;
+}
+bool i2cWriteByte(uint8_t addr, uint8_t v) {
+  return HAL_I2C_Master_Transmit(&hi2c, addr << 1, &v, 1, 5) == HAL_OK;
+}
+bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
+  return HAL_I2C_Mem_Write(&hi2c, addr << 1, reg, I2C_MEMADD_SIZE_8BIT, &v, 1, 10) == HAL_OK;
+}
+bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
+  return HAL_I2C_Mem_Read(&hi2c, addr << 1, reg, I2C_MEMADD_SIZE_8BIT, buf, n, 10) == HAL_OK;
+}
+
+// =====================================================================
+//  Зуммер: аппаратный ШИМ таймера на пине зуммера, без tone().
+//  Таймер и канал находятся по таблице пинов ядра (PinMap_TIM).
+// =====================================================================
+extern "C" void enableTimerClock(TIM_HandleTypeDef* htim);
+static TIM_TypeDef* bzTim = nullptr;
+static uint8_t bzCh = 1;
+static bool bzInv = false;
+static uint32_t bzUntil = 0;      // 0 — звучит, пока не выключат
+
+bool buzzerBegin(uint8_t pin) {
+  PinName pn = digitalPinToPinName(pin);
+  bzTim = (TIM_TypeDef*)pinmap_peripheral(pn, PinMap_TIM);
+  if (!bzTim) return false;
+  uint32_t fn = pinmap_function(pn, PinMap_TIM);
+  bzCh = STM_PIN_CHANNEL(fn);
+  bzInv = STM_PIN_INVERTED(fn);
+  TIM_HandleTypeDef h = {};
+  h.Instance = bzTim;
+  enableTimerClock(&h);
+  pinmap_pinout(pn, PinMap_TIM);
+  volatile uint32_t* ccmr = (bzCh <= 2) ? &bzTim->CCMR1 : &bzTim->CCMR2;
+  uint32_t sh = ((bzCh - 1) & 1) * 8;
+  *ccmr = (*ccmr & ~((0xFFu << sh) | (1u << (16 + sh)))) | ((6u << 4 | 1u << 3) << sh);  // ШИМ1
+#if defined(IS_TIM_BREAK_INSTANCE)
+  if (IS_TIM_BREAK_INSTANCE(bzTim)) bzTim->BDTR |= TIM_BDTR_MOE;
+#else
+  if (bzTim == TIM1) bzTim->BDTR |= TIM_BDTR_MOE;
+#endif
+  bzTim->PSC = SystemCoreClock / 1000000 - 1;   // счёт 1 МГц
+  return true;
+}
+
+void buzzOff() {
+  if (!bzTim) return;
+  bzTim->CCER &= ~(5u << (4 * (bzCh - 1)));
+  bzUntil = 0;
+}
+
+// частота f Гц на ms миллисекунд (0 — без ограничения)
+void buzz(uint32_t f, uint32_t ms = 0) {
+  if (!bzTim) return;
+  uint32_t arr = 1000000 / f - 1;
+  bzTim->ARR = arr;
+  (&bzTim->CCR1)[bzCh - 1] = arr / 2;
+  bzTim->EGR = TIM_EGR_UG;
+  bzTim->CCER |= (bzInv ? 4u : 1u) << (4 * (bzCh - 1));
+  bzTim->CR1 |= TIM_CR1_CEN;
+  bzUntil = ms ? millis() + ms : 0;
+}
+
+void buzzTick(uint32_t now) {
+  if (bzUntil && (int32_t)(now - bzUntil) >= 0) buzzOff();
+}
+
+// =====================================================================
 //  Мини-драйвер LCD1602 через PCF8574 (без сторонних библиотек)
 //  P0=RS P1=RW P2=EN P3=подсветка P4..P7=D4..D7
 // =====================================================================
 struct Lcd {
   bool ok = false;
   void raw(uint8_t v) {
-    Wire.beginTransmission(LCD_ADDR);
-    Wire.write(v | 0x08);  // подсветка
-    Wire.endTransmission();
+    i2cWriteByte(LCD_ADDR, v | 0x08);  // 0x08 — подсветка
   }
   void nibble(uint8_t n, uint8_t rs) {
     uint8_t v = (n & 0xF0) | rs;
@@ -61,8 +177,7 @@ struct Lcd {
   void send(uint8_t b, uint8_t rs) { nibble(b & 0xF0, rs); nibble(uint8_t(b << 4), rs); }
   void cmd(uint8_t c) { send(c, 0); if (c < 4) delay(2); }
   void begin() {
-    Wire.beginTransmission(LCD_ADDR);
-    ok = (Wire.endTransmission() == 0);
+    ok = i2cPresent(LCD_ADDR);
     if (!ok) return;
     delay(50);
     nibble(0x30, 0); delay(5);
@@ -94,10 +209,7 @@ struct Imu {
 };
 
 bool mpuWrite(uint8_t reg, uint8_t val) {
-  Wire.beginTransmission(MPU_ADDR);
-  Wire.write(reg);
-  Wire.write(val);
-  return Wire.endTransmission() == 0;
+  return i2cWriteReg(MPU_ADDR, reg, val);
 }
 
 bool mpuBegin() {
@@ -109,15 +221,10 @@ bool mpuBegin() {
 }
 
 bool mpuRead(Imu& m) {
-  Wire.beginTransmission(MPU_ADDR);
-  Wire.write(0x3B);
-  if (Wire.endTransmission(false) != 0) return false;
-  if (Wire.requestFrom((int)MPU_ADDR, 14) != 14) return false;
+  uint8_t b[14];
+  if (!i2cReadRegs(MPU_ADDR, 0x3B, b, 14)) return false;
   int16_t r[7];
-  for (int i = 0; i < 7; i++) {
-    uint8_t hi = Wire.read(), lo = Wire.read();
-    r[i] = (int16_t)((hi << 8) | lo);
-  }
+  for (int i = 0; i < 7; i++) r[i] = (int16_t)((b[2 * i] << 8) | b[2 * i + 1]);
   for (int i = 0; i < 3; i++) {
     m.a[i] = r[i] / 8192.0f;
     m.w[i] = r[4 + i] / 65.5f;   // r[3] — температура
@@ -211,8 +318,8 @@ void process(const Imu& m, float dt, Sample& s) {
   lastAx = a[0]; lastAy = a[1]; lastAz = a[2];
 
   // Углы по акселерометру (вектор «вверх» в осях ровера)
-  float accRoll  = atan2f(a[1], a[2]) * DEG;
-  float accPitch = atan2f(a[0], sqrtf(a[1] * a[1] + a[2] * a[2])) * DEG;
+  float accRoll  = fm_atan2(a[1], a[2]) * DEG;
+  float accPitch = fm_atan2(a[0], sqrtf(a[1] * a[1] + a[2] * a[2])) * DEG;
 
   // Комплементарный фильтр: гироскоп быстро, акселерометр медленно
   // поправляет дрейф. Если |a| далеко от 1 g (ровер разгоняется/трясётся),
@@ -227,7 +334,7 @@ void process(const Imu& m, float dt, Sample& s) {
   pitch += k * (accPitch - pitch);
 
   // Продольное ускорение без гравитации: a_x = a_лин + sin(тангаж)
-  float accLin = a[0] - sinf(pitch / DEG);
+  float accLin = a[0] - fm_sin(pitch / DEG);
   accF += 0.5f * (accLin - accF);    // лёгкое сглаживание от дребезга
 
   // Рывок: изменение ускорения за окно JERK_WINDOW_S
@@ -252,30 +359,30 @@ void indicate(Level lv, uint32_t now) {
 
   static uint32_t beepAt = 0;
   static Level last = LV_OK;
-  if (lv != last) { noTone(PIN_BUZZER); beepAt = 0; last = lv; }
+  if (lv != last) { buzzOff(); beepAt = 0; last = lv; }
   switch (lv) {
     case LV_OK: break;
     case LV_WARN:                       // редкий короткий писк — «подходишь к пределу»
-      if (now >= beepAt) { tone(PIN_BUZZER, 1500, 40); beepAt = now + 700; }
+      if (now >= beepAt) { buzz(1500, 40); beepAt = now + 700; }
       break;
     case LV_LIGHT:                      // частый писк — нарушение
-      if (now >= beepAt) { tone(PIN_BUZZER, 2200, 80); beepAt = now + 250; }
+      if (now >= beepAt) { buzz(2200, 80); beepAt = now + 250; }
       break;
     case LV_CRIT:                       // непрерывный сигнал
-      if (beepAt == 0) { tone(PIN_BUZZER, 3000); beepAt = 1; }
+      if (beepAt == 0) { buzz(3000); beepAt = 1; }
       break;
   }
 }
 
 // Итог: светофор показывает оценку
 void showGrade() {
-  noTone(PIN_BUZZER);
+  buzzOff();
   int sc = box.score();
   bool bad = box.overturned() || sc < GRADE_OK_MIN;
   digitalWrite(PIN_LED_G, !bad && sc >= GRADE_EXCELLENT_MIN);
   digitalWrite(PIN_LED_Y, !bad && sc < GRADE_EXCELLENT_MIN);
   digitalWrite(PIN_LED_R, bad);
-  tone(PIN_BUZZER, bad ? 400 : 1800, 300);
+  buzz(bad ? 400 : 1800, 300);
 }
 
 // =====================================================================
@@ -332,7 +439,7 @@ uint32_t shiftStart = 0;
 bool telemetry = false;
 
 void newShift() {
-  noTone(PIN_BUZZER);
+  buzzOff();
   digitalWrite(PIN_LED_G, LOW);
   digitalWrite(PIN_LED_Y, HIGH);
   digitalWrite(PIN_LED_R, LOW);
@@ -388,12 +495,9 @@ void setup() {
   pinMode(PIN_LED_G, OUTPUT);
   pinMode(PIN_LED_Y, OUTPUT);
   pinMode(PIN_LED_R, OUTPUT);
-  pinMode(PIN_BUZZER, OUTPUT);
 
-  Wire.setSDA(PB9);
-  Wire.setSCL(PB8);
-  Wire.begin();
-  Wire.setClock(400000);
+  if (!i2cBegin()) Serial.print("ОШИБКА: не удалось запустить I2C\r\n");
+  if (!buzzerBegin(PIN_BUZZER)) Serial.print("(на пине зуммера нет таймера — работаем без звука)\r\n");
 
   box.begin(&serialOut);
   lcd.begin();
@@ -415,6 +519,7 @@ void setup() {
 void loop() {
   static uint32_t next = 0, lastLcd = 0, lastTel = 0, lastT = 0;
   uint32_t now = millis();
+  buzzTick(now);
 
   // Команды из Serial
   while (Serial.available()) {
