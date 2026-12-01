@@ -19,6 +19,7 @@
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
 #include <Arduino.h>
+#include <Wire.h>
 #include <math.h>
 #include "config.h"
 #include "blackbox.h"
@@ -51,59 +52,33 @@ BlackBox box;
 Recorder rec;      // бортовой самописец (команда d — выгрузка)
 
 // =====================================================================
-//  I2C без библиотеки Wire: HAL в режиме опроса.
-//  Так компактнее Wire и работает на любой STM32 (пины — через PinMap ядра).
+//  I2C через стандартную библиотеку Wire (I2C1: PB7 = SDA, PB6 = SCL)
 // =====================================================================
-static I2C_HandleTypeDef hi2c;
-
 bool i2cBegin() {
-  PinName sda = digitalPinToPinName(PIN_SDA), scl = digitalPinToPinName(PIN_SCL);
-  I2C_TypeDef* inst = (I2C_TypeDef*)pinmap_peripheral(sda, PinMap_I2C_SDA);
-  if (!inst) return false;
-#if defined(I2C1)
-  if (inst == I2C1) __HAL_RCC_I2C1_CLK_ENABLE();
-#endif
-#if defined(I2C2)
-  if (inst == I2C2) __HAL_RCC_I2C2_CLK_ENABLE();
-#endif
-#if defined(I2C3)
-  if (inst == I2C3) __HAL_RCC_I2C3_CLK_ENABLE();
-#endif
-  pinmap_pinout(sda, PinMap_I2C_SDA);
-  pinmap_pinout(scl, PinMap_I2C_SCL);
-  hi2c.Instance = inst;
-#if defined(I2C_TIMINGR_PRESC)
-  // 100 кГц: шаг ≈ 250 нс, SCL low 5 мкс / high 4 мкс (как в таблице Reference Manual)
-  uint32_t f = HAL_RCC_GetPCLK1Freq();
-  uint32_t presc = (f + 3999999) / 4000000 - 1;
-  if (presc > 15) presc = 15;
-  uint32_t tick = 1000000000UL / (f / (presc + 1));   // нс
-  uint32_t scll = 5000 / tick - 1, sclh = 4000 / tick - 1;
-  uint32_t sdadel = 500 / tick, scldel = 1250 / tick - 1;
-  if (sdadel > 15) sdadel = 15;
-  if (scldel > 15) scldel = 15;
-  hi2c.Init.Timing = (presc << 28) | (scldel << 20) | (sdadel << 16) | (sclh << 8) | scll;
-#else
-  hi2c.Init.ClockSpeed = 100000;
-  hi2c.Init.DutyCycle = I2C_DUTYCYCLE_2;
-#endif
-  hi2c.Init.OwnAddress1 = 0;
-  hi2c.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
-  hi2c.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
-  hi2c.Init.OwnAddress2 = 0;
-  hi2c.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
-  hi2c.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
-  return HAL_I2C_Init(&hi2c) == HAL_OK;
+  Wire.setSDA(PIN_SDA);
+  Wire.setSCL(PIN_SCL);
+  Wire.begin();
+  Wire.setClock(400000);
+  return true;
 }
-
 bool i2cWriteByte(uint8_t addr, uint8_t v) {
-  return HAL_I2C_Master_Transmit(&hi2c, addr << 1, &v, 1, 5) == HAL_OK;
+  Wire.beginTransmission(addr);
+  Wire.write(v);
+  return Wire.endTransmission() == 0;
 }
 bool i2cWriteReg(uint8_t addr, uint8_t reg, uint8_t v) {
-  return HAL_I2C_Mem_Write(&hi2c, addr << 1, reg, I2C_MEMADD_SIZE_8BIT, &v, 1, 10) == HAL_OK;
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(v);
+  return Wire.endTransmission() == 0;
 }
 bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
-  return HAL_I2C_Mem_Read(&hi2c, addr << 1, reg, I2C_MEMADD_SIZE_8BIT, buf, n, 10) == HAL_OK;
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;      // повторный старт
+  if (Wire.requestFrom(addr, (uint8_t)n) != n) return false;
+  for (uint16_t i = 0; i < n; i++) buf[i] = Wire.read();
+  return true;
 }
 
 // =====================================================================
@@ -263,7 +238,7 @@ bool calibrate() {
     }
     delay(1000 / SAMPLE_HZ);
   }
-  if (n == 0) return false;
+  if (n == 0) { serialOut.str("ОШИБКА: при калибровке MPU6050 не прочитан ни разу\r\n"); return false; }
   float g0[3];
   for (int i = 0; i < 3; i++) { g0[i] = sa[i] / n; gyroBias[i] = sw[i] / n; }
   float len = sqrtf(g0[0] * g0[0] + g0[1] * g0[1] + g0[2] * g0[2]);
@@ -540,7 +515,12 @@ void loop() {
   next = now + 1000 / SAMPLE_HZ;
 
   Imu m;
-  if (!mpuRead(m)) return;
+  static uint16_t readFails = 0;
+  if (!mpuRead(m)) {
+    if (++readFails == SAMPLE_HZ) serialOut.str("ОШИБКА: MPU6050 не читается уже 1 с — проверьте провода SDA/SCL\r\n");
+    return;
+  }
+  readFails = 0;
   float dt = lastT ? (now - lastT) / 1000.0f : 1.0f / SAMPLE_HZ;
   lastT = now;
 
