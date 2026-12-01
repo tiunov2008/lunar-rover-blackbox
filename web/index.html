@@ -13,7 +13,7 @@
 <script src="vendor/apexcharts.min.js"></script>
 </head>
 <body>
-<div class="app">
+<div class="app is-empty">
   <nav class="rail" aria-label="Смены">
     <span class="rail__title">Самописец</span>
     <span class="label">Открытые смены</span>
@@ -36,7 +36,7 @@
     <section id="empty" class="empty">
       <div class="drop" id="drop">
         <h1>Разбор смены ровера</h1>
-        <p>Если страница запущена через <code>python tools/serve.py</code>, смены из папки <code>shifts/</code> появятся сами. Иначе перетащите сюда файл смены или выберите способ загрузки.</p>
+        <p>Перетащите сюда файл смены или выберите, откуда её взять.</p>
         <div class="drop__actions">
           <button type="button" class="btn btn--primary" data-action="open">Открыть файл</button>
           <button type="button" class="btn" data-action="paste">Вставить из Serial Monitor</button>
@@ -52,10 +52,9 @@
       <header class="head">
         <h1 id="shiftTitle">Смена</h1>
         <span id="shiftMeta" class="muted"></span>
-        <span class="grow"></span>
-        <span id="scoreTotal" class="mono score-total"></span>
+        <span id="scoreTotal" class="score-total"></span>
         <span id="gradeChip" class="chip"></span>
-        <a id="csvLink" href="#" download="shift.csv">Скачать CSV</a>
+        <a id="csvLink" class="btn btn--quiet" href="#" download="shift.csv">Скачать CSV</a>
       </header>
       <p id="warnings" class="warn" hidden></p>
 
@@ -65,18 +64,19 @@
           <section class="stage" aria-label="3D-вид ровера">
             <div id="three" class="stage__canvas"></div>
             <dl class="readout">
-              <div><dt>Крен</dt><dd id="rRoll" class="mono big">—</dd></div>
-              <div><dt>Тангаж</dt><dd id="rPitch" class="mono">—</dd></div>
-              <div><dt>Ускорение</dt><dd id="rAcc" class="mono">—</dd></div>
-              <div><dt>Рывок</dt><dd id="rJerk" class="mono">—</dd></div>
-              <div><dt id="lMove">Скорость и путь</dt><dd id="rMove" class="mono">—</dd></div>
-              <div><dt>Балл</dt><dd id="rScore" class="mono">—</dd></div>
+              <div><dt>Крен</dt><dd id="rRoll" class="mono big"></dd></div>
+              <div><dt>Тангаж</dt><dd id="rPitch" class="mono"></dd></div>
+              <div><dt>Ускорение</dt><dd id="rAcc" class="mono"></dd></div>
+              <div><dt>Рывок</dt><dd id="rJerk" class="mono"></dd></div>
+              <div><dt id="lMove">Скорость и путь</dt><dd id="rMove" class="mono"></dd></div>
+              <div><dt>Балл</dt><dd id="rScore" class="mono"></dd></div>
             </dl>
             <div id="eventCard" class="event-card" hidden></div>
+            <div id="toast" class="toast" role="status" hidden></div>
             <div id="overturned" class="overturn" hidden>Ровер опрокинулся</div>
-            <button type="button" class="seg show-btn" id="showBtn" title="Клавиша F">На весь экран</button>
+            <button type="button" class="btn show-btn" id="showBtn" title="Клавиша F">На весь экран</button>
             <div class="views" role="group" aria-label="Вид">
-              <button type="button" class="seg is-on" data-view="back">Сзади</button>
+              <button type="button" class="seg is-on" aria-pressed="true" data-view="back">Сзади</button>
               <button type="button" class="seg" data-view="side">Сбоку</button>
               <button type="button" class="seg" data-view="top">Сверху</button>
               <button type="button" class="seg" data-view="free">Свободно</button>
@@ -97,9 +97,9 @@
               <span id="clock" class="mono">00:00 / 00:00</span>
               <span class="grow"></span>
               <div class="segs" role="group" aria-label="Скорость">
-                <button type="button" class="seg mono is-on" data-speed="1">×1</button>
-                <button type="button" class="seg mono" data-speed="4">×4</button>
-                <button type="button" class="seg mono" data-speed="10">×10</button>
+                <button type="button" class="seg is-on" aria-pressed="true" data-speed="1">1×</button>
+                <button type="button" class="seg" data-speed="4">4×</button>
+                <button type="button" class="seg" data-speed="10">10×</button>
               </div>
             </div>
           </section>
@@ -109,12 +109,11 @@
           <section class="charts-block" aria-label="Графики">
             <div class="block-head">
               <h2>Графики</h2>
-              <span class="muted small">Наведите курсор, чтобы увидеть значения. Выделите участок мышью, чтобы приблизить, двойной клик возвращает масштаб. Клик переносит плеер в эту точку.</span>
               <span class="grow"></span>
               <button type="button" class="btn btn--quiet" id="resetZoom" hidden>Весь масштаб</button>
-              <button type="button" class="btn btn--quiet" id="toggleCharts" aria-expanded="true">Свернуть</button>
+              <button type="button" class="btn btn--quiet" id="toggleCharts" aria-controls="charts" aria-expanded="true">Свернуть</button>
             </div>
-            <div id="charts" class="charts">
+            <div id="charts" class="charts" title="Наведите курсор, чтобы увидеть значения. Выделите участок мышью, чтобы приблизить, двойной клик возвращает масштаб. Клик переносит плеер в эту точку.">
               <div class="chart"><div class="chart__label"><span>Крен, °</span><span id="lblRoll" class="mono muted"></span></div><div class="chart__plot" id="chRoll"></div></div>
               <div class="chart"><div class="chart__label"><span>Тангаж, °</span><span id="lblPitch" class="mono muted"></span></div><div class="chart__plot" id="chPitch"></div></div>
               <div class="chart"><div class="chart__label"><span>Продольное ускорение, g</span><span id="lblAcc" class="mono muted"></span></div><div class="chart__plot" id="chAcc"></div></div>
@@ -129,7 +128,7 @@
             <div class="block-head"><h2 id="tableTitle">Нарушения</h2></div>
             <div class="table-wrap">
               <table class="events">
-                <thead><tr><th>№</th><th>Время</th><th>Нарушение</th><th>Тяжесть</th><th>Пик</th><th>Длительность</th><th>Толчок ax, ay, az, g</th><th class="r">Штраф</th><th class="r">Балл после</th></tr></thead>
+                <thead><tr><th>№</th><th>Время</th><th>Нарушение</th><th>Тяжесть</th><th>Пик</th><th>Длительность</th><th class="r">ax, g</th><th class="r">ay, g</th><th class="r">az, g</th><th class="r">Штраф</th><th class="r">Балл после</th></tr></thead>
                 <tbody id="eventRows"></tbody>
               </table>
             </div>
@@ -155,9 +154,10 @@
     <p class="muted">Скопируйте из Serial Monitor всё от <code>DUMP,BEGIN</code> до <code>DUMP,END</code>. Можно вставить и весь лог: страница сама найдёт последнюю выгрузку.</p>
     <label for="pasteText" class="label">Текст выгрузки</label>
     <textarea id="pasteText" rows="12" spellcheck="false"></textarea>
+    <p id="pasteErr" class="error" role="alert" hidden></p>
     <div class="dlg__actions">
-      <button value="cancel" class="btn">Отмена</button>
-      <button value="ok" class="btn btn--primary" id="pasteOk">Разобрать</button>
+      <button type="button" class="btn" data-close>Отмена</button>
+      <button type="button" class="btn btn--primary" id="pasteOk">Разобрать</button>
     </div>
   </form>
 </dialog>
@@ -168,7 +168,7 @@
     <label for="espAddr" class="label">Адрес платы</label>
     <input id="espAddr" class="dlg__input mono" type="text" value="192.168.4.1" spellcheck="false" autocomplete="off">
     <div class="dlg__actions">
-      <button value="cancel" class="btn">Отмена</button>
+      <button type="button" class="btn" data-close>Отмена</button>
       <button value="ok" class="btn btn--primary">Подключиться</button>
     </div>
   </form>

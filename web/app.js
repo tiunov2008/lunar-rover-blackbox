@@ -22,7 +22,7 @@ function shiftName(fileName, n) {
   if (sm) return `№ ${sm[1]}`;
   const m = /(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})/.exec(fileName || '');
   if (m) return `${m[3]}.${m[2]} ${m[4]}:${m[5]}`;
-  return fileName ? fileName.replace(/\.(csv|txt)$/i, '') : `Смена ${n}`;
+  return fileName ? fileName.replace(/\.(csv|txt)$/i, '') : `вставка ${n}`;
 }
 
 function addShift(text, fileName) {
@@ -44,17 +44,21 @@ function addShift(text, fileName) {
   return true;
 }
 
+let toastTimer = 0;
 function showError(msg) {
   const el = $('loadError');
   el.textContent = msg;
   el.hidden = false;
-  if (state.cur) alertBar(msg);
+  if (state.cur) toast(msg);
 }
 
-function alertBar(msg) {
-  const w = $('warnings');
-  w.textContent = msg;
-  w.hidden = false;
+// короткое сообщение поверх сцены (видно и в режиме показа), само гаснет
+function toast(msg) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 8000);
 }
 
 async function readFiles(files) {
@@ -65,7 +69,7 @@ async function loadDemo() {
   try {
     const r = await fetch('samples/shift_demo.csv');
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    addShift(await r.text(), 'Демо-смена');
+    addShift(await r.text(), 'демо');
   } catch (e) {
     showError(`Демо-смена не загрузилась (${e.message}). Страница должна быть открыта через локальный сервер, см. web/README.md.`);
   }
@@ -84,6 +88,14 @@ async function loadSerial() {
     if (e.name !== 'NotFoundError') showError(`Порт не открылся: ${e.message}`);
     return;
   }
+  const btns = document.querySelectorAll('[data-action="serial"]');
+  btns.forEach((b) => { b.disabled = true; b.dataset.txt = b.textContent; b.textContent = 'Жду выгрузку с платы…'; });
+  try { await readSerialDump(port); } finally {
+    btns.forEach((b) => { b.disabled = false; b.textContent = b.dataset.txt; });
+  }
+}
+
+async function readSerialDump(port) {
   const writer = port.writable.getWriter();
   const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
@@ -130,7 +142,7 @@ function bindLoaders() {
     if (a === 'open') input.click();
     if (a === 'demo') loadDemo();
     if (a === 'serial') loadSerial();
-    if (a === 'paste') { $('pasteText').value = ''; $('pasteDlg').showModal(); }
+    if (a === 'paste') { $('pasteErr').hidden = true; $('pasteDlg').showModal(); }
     if (a === 'wifi') {
       let v = '192.168.4.1';
       try { v = localStorage.getItem('espAddr') || v; } catch {}
@@ -144,9 +156,19 @@ function bindLoaders() {
   $('wifiDlg').addEventListener('close', () => {
     if ($('wifiDlg').returnValue === 'ok') connectEsp($('espAddr').value);
   });
-  $('pasteDlg').addEventListener('close', () => {
-    if ($('pasteDlg').returnValue === 'ok' && $('pasteText').value.trim()) addShift($('pasteText').value, null);
+  $('pasteOk').addEventListener('click', () => {
+    const txt = $('pasteText').value;
+    const err = $('pasteErr');
+    if (!txt.trim()) { err.textContent = 'Вставьте текст выгрузки.'; err.hidden = false; $('pasteText').focus(); return; }
+    try { parseDump(txt); } catch (e) {
+      err.textContent = e instanceof DumpError ? e.message : `Не удалось разобрать: ${e.message}`;
+      err.hidden = false; $('pasteText').focus(); return;
+    }
+    $('pasteDlg').close('ok');
+    addShift(txt, null);
+    $('pasteText').value = '';
   });
+  document.querySelectorAll('[data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close('cancel')));
 
   const drop = $('drop');
   let depth = 0;
@@ -171,7 +193,7 @@ async function pollShifts() {
   const base = remote.base;
   let list;
   try {
-    const r = await fetch(`${base}shifts`, { cache: 'no-store' });
+    const r = await fetch(`${base}shifts`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) throw new Error(`HTTP ${r.status}`);
     list = await r.json();
   } catch (e) {
@@ -195,7 +217,8 @@ async function pollShifts() {
     if ((remote.open || !state.cur) && list.length) await loadRemote(list[0].id);
     remote.open = false;
   } else if (fresh.length) {
-    await loadRemote(fresh[0].id); // свежая выгрузка открывается сама
+    // свежая выгрузка открывается сама, но не прерывает проигрывание: тогда она просто появится в списке
+    if (!state.playing) await loadRemote(fresh[0].id);
   }
   setRemoteStatus();
   renderShiftList();
@@ -209,7 +232,7 @@ function setRemoteStatus() {
   if (!remote.base) { el.hidden = true; $('espCmds').hidden = true; return; }
   el.hidden = false;
   const host = remote.base.replace(/^https?:\/\//, '').replace(/\/$/, '');
-  el.textContent = remote.ok ? `ESP32 ${host}: на связи` : `ESP32 ${host}: нет связи`;
+  el.textContent = remote.ok ? `ESP32 ${host}: на связи` : remote.first ? `ESP32 ${host}: подключаюсь…` : `ESP32 ${host}: нет связи`;
   el.classList.toggle('is-bad', !remote.ok);
   $('espCmds').hidden = !remote.ok;
 }
@@ -217,7 +240,7 @@ function setRemoteStatus() {
 async function espCmd(c) {
   if (!remote.base) return;
   try {
-    const r = await fetch(`${remote.base}cmd?c=${c}`, { cache: 'no-store' });
+    const r = await fetch(`${remote.base}cmd?c=${c}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     setTimeout(pollShifts, 600);
   } catch (e) {
@@ -244,7 +267,7 @@ async function loadRemote(id) {
   const have = state.shifts.find((s) => s.fileName === id);
   if (have) { openShift(have); return; }
   try {
-    const r = await fetch(`${remote.base}shift?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    const r = await fetch(`${remote.base}shift?id=${encodeURIComponent(id)}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     addShift(await r.text(), id);
   } catch (e) {
@@ -262,7 +285,7 @@ function renderShiftList() {
     b.className = 'shift-item';
     b.innerHTML = '<span></span><span class="mono"></span>';
     b.children[0].textContent = shiftName(n);
-    b.children[1].textContent = 'файл';
+    b.children[1].textContent = 'не открыта';
     b.addEventListener('click', () => loadRemote(n));
     box.appendChild(b);
   }
@@ -275,34 +298,41 @@ function renderShiftList() {
     b.type = 'button';
     b.className = 'shift-item' + (s === state.cur ? ' is-on' : '');
     b.innerHTML = `<span></span><span class="mono"></span>`;
-    b.children[0].textContent = s.name;
-    b.children[1].textContent = s.summary ? s.summary.score : '';
+    b.children[0].textContent = s.name === 'демо' ? 'Демо-смена' : s.name;
+    b.children[1].textContent = s.summary ? `${s.summary.score} б.` : '';
+    if (s === state.cur) b.setAttribute('aria-current', 'true');
     b.addEventListener('click', () => openShift(s));
     box.appendChild(b);
   });
 }
 
 function evName(e) { return CHANNELS[e.ch]?.event || `Канал ${e.ch}`; }
-function evPeak(e) { const c = CHANNELS[e.ch]; return c ? `${fmtNum(e.peak, c.digits)} ${c.unit}` : fmtNum(e.peak, 2); }
+const withUnit = (v, unit) => (unit === '°' ? `${v}°` : `${v} ${unit}`);
+function evPeak(e) { const c = CHANNELS[e.ch]; return c ? withUnit(fmtNum(e.peak, c.digits), c.unit) : fmtNum(e.peak, 2); }
 const isCrit = (e) => e.sev >= 3;
 
 function openShift(shift) {
+  shift.track = shift.track || buildTrack(shift);
   state.cur = shift;
+  state.selEv = -1;
+  state.hoverIdx = -1;
   state.t = shift.tStart;
   setPlaying(false);
   $('empty').hidden = true;
+  document.querySelector('.app').classList.remove('is-empty');
   $('view').hidden = false;
   $('loadError').hidden = true;
   renderShiftList();
 
   const dur = shift.tEnd - shift.tStart;
-  $('shiftTitle').textContent = `Смена ${shift.name}`;
+  $('shiftTitle').textContent = `Смена ${shift.name}`.replace('Смена демо', 'Демо-смена');
   $('shiftMeta').textContent = `${shift.cfg.planet}, g = ${fmtNum(shift.cfg.g, 2)} м/с², ${fmtTime(dur)}, ${shift.t.length} отсчётов по ${shift.hz} Гц${shift.ended ? '' : ', смена не завершена'}`;
   const s = shift.summary;
   $('scoreTotal').textContent = s ? `${s.score} из ${shift.cfg.startScore}` : '';
   const chip = $('gradeChip');
   chip.textContent = s ? s.grade : 'Нет итога';
-  chip.className = 'chip' + (!s || s.gradeCode === 'OTSTRANEN' ? ' chip--bad' : '');
+  chip.className = 'chip' + (s && s.gradeCode === 'OTSTRANEN' ? ' chip--bad' : '') + (!s ? ' chip--none' : '');
+  for (const sel of ['#theater', '.charts-block', '.table-block']) document.querySelector(sel).hidden = shift.empty;
   if (state.csvUrl) URL.revokeObjectURL(state.csvUrl);
   state.csvUrl = URL.createObjectURL(new Blob([shift.raw], { type: 'text/csv' }));
   $('csvLink').href = state.csvUrl;
@@ -323,6 +353,7 @@ function openShift(shift) {
   rover.setTrack(shift.track);
   $('lMove').textContent = shift.track.hasDist ? 'Скорость и путь' : 'Скорость и путь, оценка';
   update();
+  if (!shift.empty) $('play').focus({ preventScroll: true });
 }
 
 function renderSide(shift) {
@@ -339,11 +370,17 @@ function renderSide(shift) {
     b.innerHTML = '<span class="mono"></span><span></span><span class="mono"></span>';
     b.children[0].textContent = fmtTime(e.t - shift.tStart);
     b.children[1].textContent = evName(e);
+    if (isCrit(e)) b.setAttribute('aria-label', `${fmtTime(e.t - shift.tStart)}, ${evName(e)}, критичное, штраф ${e.penalty}`);
     b.children[2].textContent = `−${e.penalty}`;
     b.addEventListener('click', () => seekEvent(i));
     list.appendChild(b);
   });
   if (!n) list.innerHTML = '<p class="empty-note">Ровер прошёл смену без нарушений.</p>';
+  if (shift.empty) {
+    $('sideTitle').textContent = 'Нет данных';
+    list.innerHTML = '<p class="empty-note">Отсчётов нет: смена не записывалась. Запустите смену и сделайте выгрузку снова (команда d).</p>';
+  }
+  $('prevEv').disabled = $('nextEv').disabled = !n;
 
   const p = $('params');
   p.innerHTML = '';
@@ -356,7 +393,7 @@ function renderSide(shift) {
   };
   CHANNELS.forEach((c) => {
     const th = shift.th[c.id];
-    if (th) row(c.name, `${fmtNum(th.light, c.digits)} / ${fmtNum(th.crit, c.digits)} ${c.unit}`);
+    if (th) row(c.name, withUnit(`${fmtNum(th.light, c.digits)} / ${fmtNum(th.crit, c.digits)}`, c.unit));
   });
   row('Опрокидывание', `${fmtNum(shift.cfg.rolloverRoll, 0)}° / ${fmtNum(shift.cfg.rolloverPitch, 0)}°`);
   row('Оценки', `от ${shift.cfg.excellentMin} и от ${shift.cfg.okMin}`);
@@ -372,7 +409,7 @@ function renderTable(shift) {
     const cells = [
       [e.n], [fmtTime(e.t - shift.tStart, true)], [evName(e), 'txt'], [SEVERITY[e.sev] || e.sev, 'txt'],
       [evPeak(e)], [`${fmtNum(e.dur / 1000, 1)} с`],
-      [`${fmtNum(e.ax, 2)}  ${fmtNum(e.ay, 2)}  ${fmtNum(e.az, 2)}`],
+      [fmtNum(e.ax, 2), 'r'], [fmtNum(e.ay, 2), 'r'], [fmtNum(e.az, 2), 'r'],
       [`−${e.penalty}`, 'r'], [e.scoreAfter, 'r'],
     ];
     for (const [v, cls] of cells) {
@@ -384,7 +421,7 @@ function renderTable(shift) {
     tr.addEventListener('click', () => seekEvent(i));
     tb.appendChild(tr);
   });
-  if (!shift.events.length) tb.innerHTML = '<tr><td colspan="9" class="txt muted">Нарушений нет</td></tr>';
+  if (!shift.events.length) tb.innerHTML = '<tr><td colspan="11" class="txt muted">Нарушений нет</td></tr>';
 }
 
 /* ---------- дорожка плеера ---------- */
@@ -420,7 +457,9 @@ function renderTrack(shift) {
     b.className = g.crit ? 'is-crit' : '';
     const e = shift.events[g.idx[0]];
     b.textContent = g.idx.length > 1 ? `${CHANNELS[e.ch]?.name || ''} +${g.idx.length - 1}` : CHANNELS[e.ch]?.name || '';
-    b.title = g.idx.map((i) => `${fmtTime(shift.events[i].t - shift.tStart)} ${evName(shift.events[i])}`).join('\n');
+    b.title = g.idx.map((i) => `${fmtTime(shift.events[i].t - shift.tStart)} ${evName(shift.events[i])}${isCrit(shift.events[i]) ? ', критичное' : ''}`).join('\n');
+    b.setAttribute('aria-label', b.title);
+    b.tabIndex = -1;
     b.addEventListener('click', () => seekEvent(g.idx[0]));
     flags.appendChild(b);
   }
@@ -432,15 +471,15 @@ function thresholdAnnotations(th, digits, both = true, labels = ['', '']) {
   if (!th) return [];
   const line = (y, color, dash, text) => ({
     y, borderColor: color, strokeDashArray: dash, opacity: 1,
-    label: text ? { text, position: 'right', textAnchor: 'end', offsetX: -4, borderWidth: 0, style: { background: 'transparent', color, fontSize: '11px', fontFamily: 'Geist Mono' } } : undefined,
+    label: { text: text || '', position: 'right', textAnchor: 'end', offsetX: -4, borderWidth: 0, style: { background: 'transparent', color, fontSize: '11px', fontFamily: 'Geist Mono' } },
   });
   const out = [
-    line(th.light, C.muted, 4, `${labels[0]}${fmtNum(th.light, digits)}`),
+    line(th.light, C.muted, 4, ''),
     line(th.crit, C.accent, 4, `${labels[0]}${fmtNum(th.crit, digits)}`),
   ];
   if (both) {
     const lo = typeof both === 'object' ? both : th;
-    out.push(line(-lo.light, C.muted, 4, `${labels[1]}${fmtNum(-lo.light, digits)}`), line(-lo.crit, C.accent, 4, `${labels[1]}${fmtNum(-lo.crit, digits)}`));
+    out.push(line(-lo.light, C.muted, 4, ''), line(-lo.crit, C.accent, 4, `${labels[1]}${fmtNum(-lo.crit, digits)}`));
   }
   return out;
 }
@@ -468,7 +507,7 @@ function tooltipHtml(shift, i) {
 }
 
 function renderCharts(shift) {
-  state.charts.forEach((c) => c.destroy());
+  state.charts.forEach((c) => c.chart.destroy());
   state.charts = [];
   $('resetZoom').hidden = true;
   document.querySelectorAll('.chart__now').forEach((n) => n.remove());
@@ -476,8 +515,23 @@ function renderCharts(shift) {
 
   shift.track = shift.track || buildTrack(shift);
   const tr = shift.track;
-  const xs = shift.t.map((t) => (t - shift.tStart) / 1000);
-  const series = (key) => xs.map((x, i) => [x, shift[key][i]]);
+  // длинную смену прореживаем до ~3000 точек на график (min и max в каждом ведре), подсказка берёт исходный отсчёт
+  const N = shift.t.length, MAXP = 3000;
+  let ix = [...Array(N).keys()];
+  if (N > MAXP) {
+    const k = Math.ceil(N / (MAXP / 2));
+    ix = [];
+    for (let a = 0; a < N; a += k) {
+      let lo = a, hi = a;
+      for (let j = a; j < Math.min(N, a + k); j++) {
+        if (shift.roll[j] < shift.roll[lo]) lo = j;
+        if (shift.roll[j] > shift.roll[hi]) hi = j;
+      }
+      ix.push(Math.min(lo, hi)); if (lo !== hi) ix.push(Math.max(lo, hi));
+    }
+  }
+  const xs = ix.map((i) => (shift.t[i] - shift.tStart) / 1000);
+  const series = (key) => ix.map((i, n) => [xs[n], shift[key][i]]);
   const evAnn = shift.events.map((e) => ({
     x: (e.t - shift.tStart) / 1000, x2: (e.t + Math.max(e.dur, 300) - shift.tStart) / 1000,
     fillColor: isCrit(e) ? C.accent : C.muted, opacity: isCrit(e) ? 0.18 : 0.1, borderColor: 'transparent',
@@ -499,10 +553,17 @@ function renderCharts(shift) {
       toolbar: { show: false }, zoom: { enabled: true, type: 'x', autoScaleYaxis: false },
       selection: { enabled: true },
       events: {
-        mouseMove: (_e, _c, cfg) => { if (cfg.dataPointIndex >= 0) state.hoverIdx = cfg.dataPointIndex; },
-        click: () => {
-          if (performance.now() - state.zoomedAt < 300 || state.hoverIdx < 0) return;
-          seek(shift.t[state.hoverIdx]);
+        click: (e, ctx) => {
+          if (performance.now() - state.zoomedAt < 300) return;
+          const g = ctx.w.globals;
+          const inner = ctx.el.querySelector('.apexcharts-inner');
+          if (!inner) return;
+          const r = inner.getBoundingClientRect();
+          const cx = e.clientX ?? e.changedTouches?.[0]?.clientX;
+          if (!Number.isFinite(cx) || !r.width) return;
+          const x = g.minX + ((cx - r.left) / r.width) * (g.maxX - g.minX);
+          clearTimeout(state.clickTimer);
+          state.clickTimer = setTimeout(() => seek(shift.tStart + x * 1000), 250); // двойной клик это сброс масштаба, не переход
         },
         zoomed: (_c, { xaxis }) => { state.zoomedAt = performance.now(); syncZoom(id, xaxis.min, xaxis.max); },
         updated: () => requestAnimationFrame(update),
@@ -516,15 +577,15 @@ function renderCharts(shift) {
     legend: { show: false },
     markers: { size: 0, hover: { size: 3 } },
     xaxis: {
-      type: 'numeric', min: 0, max: xMax, tickAmount: Math.round(xMax / tickStep),
-      labels: { formatter: (v) => fmtTime(v * 1000), style: { fontFamily: 'Geist Mono', fontSize: '11px' } },
+      type: 'numeric', min: 0, max: xMax, tickAmount: Math.round(xMax / tickStep) / (innerWidth < 600 ? 2 : 1),
+      labels: { rotate: 0, hideOverlappingLabels: true, formatter: (v) => fmtTime(v * 1000), style: { fontFamily: 'Geist Mono', fontSize: '11px' } },
       axisBorder: { color: C.line }, axisTicks: { color: C.line }, tooltip: { enabled: false },
       crosshairs: { stroke: { color: C.muted, width: 1, dashArray: 0 } },
     },
     yaxis: { labels: { minWidth: 44, maxWidth: 44, style: { fontFamily: 'Geist Mono', fontSize: '11px' } } },
     tooltip: {
       theme: 'dark', shared: true, intersect: false, followCursor: true,
-      custom: ({ dataPointIndex }) => tooltipHtml(shift, dataPointIndex),
+      custom: ({ dataPointIndex }) => tooltipHtml(shift, ix[dataPointIndex] ?? -1),
     },
     annotations: { xaxis: evAnn },
     ...extra,
@@ -553,12 +614,12 @@ function renderCharts(shift) {
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[2], 2, shift.th[3] || true, ['разгон ', 'торм. ']) } }],
     ['chJerk', 150, { series: [{ name: 'Рывок', data: series('jerk') }], yaxis: yax(-jerkM, jerkM, 0),
       annotations: { xaxis: evAnn, yaxis: thresholdAnnotations(shift.th[4], 1) } }],
-    ['chSpeed', 130, { series: [{ name: 'Скорость', data: xs.map((x, i) => [x, tr.v[i]]) }],
+    ['chSpeed', 130, { series: [{ name: 'Скорость', data: ix.map((i, n) => [xs[n], tr.v[i]]) }],
       yaxis: yax(0, Math.ceil((Math.max(0.05, ...tr.v) * 1.15) / 0.4) * 0.4, 1), annotations: { xaxis: evAnn } }],
-    ...(tr.hasYaw ? [['chYaw', 130, { series: [{ name: 'Курс', data: xs.map((x, i) => [x, tr.h[i]]) }],
+    ...(tr.hasYaw ? [['chYaw', 130, { series: [{ name: 'Курс', data: ix.map((i, n) => [xs[n], tr.h[i]]) }],
       yaxis: yawAxis(tr.h), annotations: { xaxis: evAnn } }]] : []),
     ['chScore', 130, {
-      series: [{ name: 'Балл', data: xs.map((x, i) => [x, scoreAt(shift, shift.t[i])]) }],
+      series: [{ name: 'Балл', data: ix.map((i, n) => [xs[n], scoreAt(shift, shift.t[i])]) }],
       stroke: { width: 2, curve: 'stepline' }, colors: [C.ink],
       yaxis: yax(0, shift.cfg.startScore, 0),
       annotations: {
@@ -659,10 +720,10 @@ const rover = (() => {
 
   // грунт: тёмная плоскость с сеткой, едет за ровером; туман прячет край
   scene.fog = new THREE.Fog(0x222427, 16, 46);
-  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshStandardMaterial({ color: 0x1d1e21, roughness: 1 }));
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(200, 200), new THREE.MeshBasicMaterial({ color: 0x222427 }));
   ground.rotation.x = -Math.PI / 2;
   scene.add(ground);
-  const grid = new THREE.GridHelper(80, 80, 0x3a3d42, 0x3a3d42);
+  const grid = new THREE.GridHelper(80, 80, 0x34373b, 0x34373b);
   grid.position.y = 0.002;
   scene.add(grid);
 
@@ -802,7 +863,7 @@ const rover = (() => {
   const views = {
     back: { off: [0, 1.6, -7.2], follow: true }, // по умолчанию смотрим роверу в спину
     side: { off: [7.2, 1.5, 0], follow: true },
-    top: { off: [0, 45, 0.01], follow: false },
+    top: { off: [0, 28, 0.01], follow: false },
     free: { off: [4.6, 3.2, 5.2], follow: false },
   };
   let view = 'back';
@@ -816,7 +877,7 @@ const rover = (() => {
     controls.target.copy(target);
     controls.enableRotate = v === 'free';
     controls.enableZoom = true;
-    scene.fog.far = v === 'top' ? 400 : 46; // сверху виден весь след
+    scene.fog.far = v === 'top' ? 160 : 46; // сверху виден весь след
     fan.visible = needle.visible = v === 'back'; // лучи порогов крена читаются только сзади
     controls.update();
   }
@@ -827,6 +888,8 @@ const rover = (() => {
     if (!w || !h) return;
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
+    // слева колонка цифр: сдвигаем картинку вправо, чтобы ровер стоял по центру свободного места
+    if (w > 700) camera.setViewOffset(w, h, -Math.min(140, w * 0.12), 0, w, h); else camera.clearViewOffset();
     camera.updateProjectionMatrix();
   }
   new ResizeObserver(resize).observe(host);
@@ -882,6 +945,9 @@ const rover = (() => {
 /* ---------- плеер ---------- */
 
 function activeEvent(shift, t) {
+  const sel = shift.events[state.selEv];
+  if (sel && t >= sel.t - 1500 && t <= sel.t + sel.dur + 2500) return sel;
+  state.selEv = -1;
   let best = null;
   for (const e of shift.events) {
     if (t >= e.t - 1500 && t <= e.t + e.dur + 2500) best = e;
@@ -916,10 +982,11 @@ function update() {
   if (ev) {
     card.hidden = false;
     card.className = 'event-card' + (isCrit(ev) ? ' is-crit' : '');
-    card.innerHTML = '<span class="t"></span><strong></strong><span class="muted"></span>';
-    card.children[0].textContent = `${fmtTime(ev.t - shift.tStart, true)}, нарушение ${ev.n}`;
-    card.children[1].textContent = evName(ev);
-    card.children[2].textContent = `${SEVERITY[ev.sev] || ''}, пик ${evPeak(ev)}, ${fmtNum(ev.dur / 1000, 1)} с, штраф −${ev.penalty}`;
+    card.innerHTML = '<span class="t"></span><span class="row-t"><strong></strong><span class="pen"></span></span><span class="muted"></span>';
+    card.children[0].textContent = `Нарушение ${ev.n}, ${fmtTime(ev.t - shift.tStart, true)}`;
+    card.querySelector('strong').textContent = evName(ev);
+    card.querySelector('.pen').textContent = `−${ev.penalty}`;
+    card.children[2].textContent = `${SEVERITY[ev.sev] || ''}, пик ${evPeak(ev)}, ${fmtNum(ev.dur / 1000, 1)} с`;
   } else card.hidden = true;
   const inWindow = ev && t >= ev.t && t <= ev.t + ev.dur + 1500;
   rover.setPose(roll, pitch, inWindow ? ev : null);
@@ -933,6 +1000,7 @@ function update() {
   $('cursor').style.left = `${k * 100}%`;
   const scrub = $('scrub');
   if (document.activeElement !== scrub || state.playing) scrub.value = Math.round(k * 1000);
+  scrub.setAttribute('aria-valuetext', `${fmtTime(t - shift.tStart)} из ${fmtTime(shift.tEnd - shift.tStart)}`);
   $('clock').textContent = `${fmtTime(t - shift.tStart)} / ${fmtTime(shift.tEnd - shift.tStart)}`;
 
   const nowIdx = ev ? shift.events.indexOf(ev) : -1;
@@ -950,12 +1018,19 @@ function seek(t) {
 
 function seekEvent(i) {
   const e = state.cur?.events[i];
-  if (e) seek(e.t - 1000);
+  if (!e) return;
+  state.selEv = i;
+  seek(e.t - 1000);
 }
 
 function stepEvent(dir) {
   const s = state.cur;
   if (!s?.events.length) return;
+  if (state.selEv >= 0) {
+    const j = state.selEv + dir;
+    if (j >= 0 && j < s.events.length) seekEvent(j);
+    return;
+  }
   const cur = state.t + 1000;
   const list = s.events.map((e, i) => [e.t, i]);
   const found = dir > 0 ? list.find(([t]) => t > cur + 50) : [...list].reverse().find(([t]) => t < cur - 50);
@@ -990,19 +1065,20 @@ function bindPlayer() {
   $('prevEv').addEventListener('click', () => stepEvent(-1));
   $('nextEv').addEventListener('click', () => stepEvent(1));
   $('scrub').addEventListener('input', (e) => {
+    state.selEv = -1;
     const s = state.cur;
     if (s) seek(s.tStart + (e.target.value / 1000) * (s.tEnd - s.tStart));
   });
   document.querySelectorAll('[data-speed]').forEach((b) => b.addEventListener('click', () => {
     state.speed = +b.dataset.speed;
-    document.querySelectorAll('[data-speed]').forEach((x) => x.classList.toggle('is-on', x === b));
+    document.querySelectorAll('[data-speed]').forEach((x) => { x.classList.toggle('is-on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
   }));
   document.querySelectorAll('[data-view]').forEach((b) => b.addEventListener('click', () => {
     rover.setView(b.dataset.view);
-    document.querySelectorAll('[data-view]').forEach((x) => x.classList.toggle('is-on', x === b));
+    document.querySelectorAll('[data-view]').forEach((x) => { x.classList.toggle('is-on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
   }));
   $('resetZoom').addEventListener('click', resetZoom);
-  $('charts').addEventListener('dblclick', resetZoom);
+  $('charts').addEventListener('dblclick', () => { clearTimeout(state.clickTimer); resetZoom(); });
   const toggleShow = () => {
     const th = $('theater');
     if (document.fullscreenElement) document.exitFullscreen();
@@ -1020,16 +1096,22 @@ function bindPlayer() {
     e.target.setAttribute('aria-expanded', String(!box.hidden));
     if (!box.hidden) requestAnimationFrame(update);
   });
+  // фокус на кнопке после клика мышью не должен перехватывать пробел у плеера
+  document.addEventListener('pointerdown', () => { state.viaPointer = true; }, true);
   document.addEventListener('keydown', (e) => {
     if (!state.cur || e.target.closest('textarea, dialog')) return;
-    if (e.code === 'Space' && !(e.target instanceof HTMLButtonElement)) { e.preventDefault(); setPlaying(!state.playing); }
+    // пробел всегда пуск/пауза, кроме кнопки, на которую перешли с клавиатуры
+    if (e.key === 'Tab') state.viaPointer = false;
+    const kbBtn = e.target instanceof HTMLButtonElement && !state.viaPointer && e.target.id !== 'play';
+    if (e.code === 'Space' && !kbBtn) { e.preventDefault(); setPlaying(!state.playing); }
     if ((e.key === 'f' || e.key === 'F' || e.key === 'а' || e.key === 'А') && !e.ctrlKey && !e.metaKey) { e.preventDefault(); toggleShow(); }
-    if (e.key === 'ArrowRight' && e.target.id !== 'scrub') seek(state.t + (e.shiftKey ? 10000 : 1000));
-    if (e.key === 'ArrowLeft' && e.target.id !== 'scrub') seek(state.t - (e.shiftKey ? 10000 : 1000));
+    if (e.key === 'ArrowRight') { e.preventDefault(); state.selEv = -1; seek(state.t + (e.shiftKey ? 10000 : 1000)); }
+    if (e.key === 'ArrowLeft') { e.preventDefault(); state.selEv = -1; seek(state.t - (e.shiftKey ? 10000 : 1000)); }
   });
   window.addEventListener('resize', () => requestAnimationFrame(update));
 }
 
+if (!('serial' in navigator)) document.querySelectorAll('[data-action="serial"]').forEach((b) => { b.hidden = true; });
 bindLoaders();
 bindPlayer();
 renderShiftList();
