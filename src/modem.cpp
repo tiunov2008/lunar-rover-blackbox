@@ -1,15 +1,18 @@
 // =====================================================================
 //  modem.cpp — Wi-Fi-часть чёрного ящика на ESP32 (DevKit V1)
 //
-//  1. Когда смена закрыта (кнопка, команда e или опрокидывание), main.cpp
-//     вызывает modemShiftEnded(): выгрузка самописца в формате v1
-//     (DUMP,BEGIN … DUMP,END, см. README «Выгрузка самописца») пишется во флеш
-//     (LittleFS) файлом /s/smena_NNN.csv. Хранятся последние MAX_SHIFTS смен,
-//     старые удаляются. Файлы переживают выключение питания.
+//  1. Смена пишется во флеш (LittleFS) по ходу езды: сырые показания датчика
+//     50 Гц (lib/blackbox/rawlog.h) — файл /s/smena_NNN.raw. Пишет отдельная задача
+//     на ядре 0 из кольца в ОЗУ, поэтому запись во флеш не тормозит цикл датчика.
+//     Когда смена закрыта (кнопка, команда e или опрокидывание), рядом ложится журнал
+//     платы /s/smena_NNN.csv: CFG, TH, H, E, S без отсчётов (что плата насчитала сама).
+//     Графики, маршрут и высоту ноутбук пересчитывает из .raw тем же кодом (tools/replay).
+//     Хранятся последние MAX_SHIFTS смен, старые удаляются (и раньше, если флеш кончается).
 //  2. ESP32 поднимает свою точку Wi-Fi (без интернета) и отдаёт смены тем же
 //     API, что tools/serve.py на ноутбуке:
 //        GET /shifts         [{"id","name","size","mtime"}], новые сверху
-//        GET /shift?id=NAME  текст выгрузки (text/csv)
+//        GET /shift?id=NAME  журнал платы (text/csv, без отсчётов)
+//        GET /raw?id=NAME    сырая запись смены (application/octet-stream)
 //     плюс /status (состояние) и /cmd?c=e|n (закрыть смену / начать новую).
 //  3. Живой режим: GET /live?s=<сессия>&t=<t_ms>  — что нового с прошлого запроса,
 //     строками той же выгрузки (страница опрашивает 4 раза в секунду):
@@ -42,7 +45,7 @@
 #define PHONE_WS 0
 #endif
 #include "blackbox.h"
-#include "recorder.h"
+#include "rawlog.h"
 #include "phone_page.h"
 
 // ---------- Настройки ----------
@@ -78,6 +81,19 @@ static const BlackBox* liveBox = nullptr;
 static bool fsOk = false;
 static String lastEvent = "смен ещё не было";
 
+// ---------- Сырая запись смены: кольцо в ОЗУ → задача → файл ----------
+static const size_t RAW_RING = 8192;          // 10 с при 800 байт/с: хватит, пока флеш стирает блок
+static const size_t RAW_MIN_FREE = 64 * 1024; // меньше свободного — удаляем старые смены, потом перестаём писать
+static uint8_t rawRing[RAW_RING];
+static volatile size_t rawHead = 0, rawTail = 0;   // пишет loop() (head), читает задача (tail)
+static volatile bool rawOpen = false;              // файл открыт, задача сливает кольцо
+static volatile bool rawFlushReq = false;          // loop() ждёт, пока кольцо опустеет
+static volatile uint32_t rawLost = 0;              // байт не влезло в кольцо (флеш не успел)
+static volatile bool rawFull = false;              // флеш кончился — запись остановлена
+static File rawFile;
+static uint32_t rawNo = 0;                         // номер смены, которая пишется
+static SemaphoreHandle_t rawMux = nullptr;         // файл: задача ↔ loop()
+
 // ---------- Файлы ----------
 static uint32_t readSeq() {
   File f = LittleFS.open(SEQ, "r");
@@ -108,6 +124,12 @@ static String shiftFile(uint32_t no) {
 }
 
 static String shiftPath(uint32_t no) { return String(DIR) + "/" + shiftFile(no); }
+static String rawPath(uint32_t no) {
+  char b[32];
+  snprintf(b, sizeof b, "%s/smena_%03lu.raw", DIR, (unsigned long)no);
+  return String(b);
+}
+static void removeShift(uint32_t no) { LittleFS.remove(shiftPath(no)); LittleFS.remove(rawPath(no)); }
 
 // Номера сохранённых смен по возрастанию
 static int listShifts(uint32_t* nos, int cap) {
@@ -128,10 +150,77 @@ static int listShifts(uint32_t* nos, int cap) {
 static void pruneShifts() {
   uint32_t nos[64];
   int n = listShifts(nos, 64);
-  for (int i = 0; i + MAX_SHIFTS < n; i++) LittleFS.remove(shiftPath(nos[i]));
+  for (int i = 0; i + MAX_SHIFTS < n; i++) removeShift(nos[i]);
 }
 
-// Out, который пишет выгрузку в файл
+
+// ---------- Сырая запись ----------
+static size_t rawUsed() { return (rawHead - rawTail + RAW_RING) % RAW_RING; }
+
+// Задача на ядре 0: сливает кольцо в файл кусками (флеш пишет страницами, стирание блока ~40 мс)
+static void rawTask(void*) {
+  static uint8_t chunk[1024];
+  for (;;) {
+    size_t used = rawUsed();
+    if (rawOpen && used && (used >= sizeof chunk / 2 || rawFlushReq)) {
+      size_t n = used < sizeof chunk ? used : sizeof chunk;
+      size_t t = rawTail;
+      for (size_t i = 0; i < n; i++) chunk[i] = rawRing[(t + i) % RAW_RING];
+      xSemaphoreTake(rawMux, portMAX_DELAY);
+      size_t w = rawFile ? rawFile.write(chunk, n) : 0;
+      xSemaphoreGive(rawMux);
+      if (w != n) rawFull = true;              // места нет — дальше не пишем, журнал платы всё равно сохранится
+      rawTail = (t + n) % RAW_RING;
+      continue;
+    }
+    vTaskDelay(pdMS_TO_TICKS(50));
+  }
+}
+
+static void rawPush(const void* p, size_t n) {
+  if (!rawOpen || rawFull) return;
+  if (RAW_RING - 1 - rawUsed() < n) { rawLost += n; return; }
+  const uint8_t* b = (const uint8_t*)p;
+  size_t h = rawHead;
+  for (size_t i = 0; i < n; i++) rawRing[(h + i) % RAW_RING] = b[i];
+  rawHead = (h + n) % RAW_RING;
+}
+
+// дождаться, пока задача сольёт кольцо, и закрыть файл
+static void rawClose() {
+  if (!rawOpen) return;
+  rawFlushReq = true;
+  uint32_t t0 = millis();
+  while (rawUsed() && !rawFull && millis() - t0 < 3000) delay(5);
+  xSemaphoreTake(rawMux, portMAX_DELAY);
+  rawOpen = false;
+  if (rawFile) rawFile.close();
+  xSemaphoreGive(rawMux);
+  rawFlushReq = false;
+  rawHead = rawTail = 0;
+}
+
+// ---------- Вызывается из main.cpp: смена началась (после калибровки) ----------
+void modemShiftStart(const RawHeader& h) {
+  rawClose();                                  // прошлая незакрытая смена (кнопка «Новая» без «Завершить»)
+  if (!fsOk) return;
+  rawNo = readSeq() + 1;
+  removeShift(rawNo);                          // хвост брошенной смены с тем же номером
+  // место: старые смены уходят раньше MAX_SHIFTS, если флеш почти полон
+  uint32_t nos[64];
+  int n = listShifts(nos, 64);
+  for (int i = 0; i < n && LittleFS.totalBytes() - LittleFS.usedBytes() < RAW_MIN_FREE * 4; i++) removeShift(nos[i]);
+  rawFile = LittleFS.open(rawPath(rawNo), "w");
+  if (!rawFile) { lastEvent = "не открыть файл сырой записи"; Serial.println("[wifi] " + lastEvent); return; }
+  rawLost = 0; rawFull = false; rawHead = rawTail = 0;
+  rawOpen = true;
+  rawPush(&h, sizeof h);
+}
+
+// ---------- Вызывается из main.cpp на каждом отсчёте (50 Гц) ----------
+void modemRaw(const RawRec& r) { rawPush(&r, sizeof r); }
+
+// Out, который пишет текст в файл
 struct FileOut : Out {
   File f;
   size_t bytes = 0;
@@ -142,16 +231,29 @@ struct FileOut : Out {
 };
 
 // ---------- Вызывается из main.cpp, когда смена закрыта ----------
-void modemShiftEnded(const BlackBox& box, const Recorder& rec, uint32_t endT_ms) {
+void modemShiftEnded(const BlackBox& box, uint32_t endT_ms) {
   if (!fsOk) { lastEvent = "флеш недоступен, смена не сохранена"; return; }
   uint32_t t0 = millis();
+  bool hadRaw = rawOpen;
+  if (hadRaw) {
+    RawRec e{};
+    e.dms = RAW_END;
+    e.raw[0] = (int16_t)(endT_ms & 0xFFFF);
+    e.raw[1] = (int16_t)(endT_ms >> 16);
+    rawFull = false;                           // метку конца пишем, даже если отсчёты обрезаны
+    rawPush(&e, sizeof e);
+  }
+  size_t rawBytes = 0;
+  if (hadRaw) { xSemaphoreTake(rawMux, portMAX_DELAY); rawBytes = rawFile ? rawFile.size() : 0; xSemaphoreGive(rawMux); }
+  rawClose();
+  uint32_t no = hadRaw ? rawNo : readSeq() + 1;
+  if (hadRaw) { File f = LittleFS.open(rawPath(no), "r"); rawBytes = f ? f.size() : 0; if (f) f.close(); }
+
   FileOut out;
   out.f = LittleFS.open(TMP, "w");
   if (!out.f) { lastEvent = "не открыть файл во флеше"; Serial.println("[wifi] " + lastEvent); return; }
-  rec.dump(out, box, endT_ms);
+  rawPrintMeta(out, box, endT_ms);
   out.f.close();
-
-  uint32_t no = readSeq() + 1;
   if (!LittleFS.rename(TMP, shiftPath(no))) {
     LittleFS.remove(TMP);
     lastEvent = "не удалось сохранить смену (мало места?)";
@@ -160,7 +262,9 @@ void modemShiftEnded(const BlackBox& box, const Recorder& rec, uint32_t endT_ms)
   }
   writeSeq(no);
   pruneShifts();
-  lastEvent = "сохранена " + shiftFile(no) + " (" + String(out.bytes / 1024) + " КБ)";
+  lastEvent = "сохранена " + shiftFile(no) + " (сырая запись " + String(rawBytes / 1024) + " КБ)";
+  if (rawLost) lastEvent += ", потеряно " + String(rawLost / sizeof(RawRec)) + " отсчётов";
+  if (rawFull) lastEvent += ", флеш кончился — запись обрезана";
   Serial.printf("[wifi] %s во флеш за %lu мс\r\n", lastEvent.c_str(), (unsigned long)(millis() - t0));
 }
 
@@ -212,6 +316,15 @@ static void handleShifts() {
          ",\"mtime\":" + String(nos[i]) + "}";
   }
   sendJson(200, j + "]");
+}
+
+static void handleRaw() {
+  uint32_t no = shiftNo(web.arg("id"));
+  File f = no ? LittleFS.open(rawPath(no), "r") : File();
+  if (!f) { sendJson(404, "{\"error\":\"нет сырой записи этой смены\"}"); return; }
+  cors();
+  web.streamFile(f, "application/octet-stream");
+  f.close();
 }
 
 static void handleShift() {
@@ -346,17 +459,34 @@ static void handleRoot() {
   web.send(200, "text/html; charset=utf-8", h);
 }
 
-// Последняя сохранённая смена из флеша — в USB (например, после перезагрузки,
-// когда в ОЗУ записи уже нет). false — во флеше пусто.
+// Out поверх Print (Serial)
+struct PrintOut : Out {
+  Print& p;
+  explicit PrintOut(Print& pr) : p(pr) {}
+  void str(const char* s) override { p.print(s); }
+};
+
+// Последняя сохранённая смена — в USB: RAW,BEGIN,<имя>,<байт>, журнал платы (DUMP,BEGIN…DUMP,END),
+// сырая запись строками R,<base64>, RAW,END. Мост tools/wokwi_dump.py собирает это в файл
+// и пересчитывает смену (tools/replay). false — во флеше пусто.
 bool modemDumpSaved(Print& p) {
   uint32_t nos[64];
   int n = fsOk ? listShifts(nos, 64) : 0;
   if (!n) return false;
-  File f = LittleFS.open(shiftPath(nos[n - 1]), "r");
-  if (!f) return false;
-  uint8_t b[512];
-  while (size_t k = f.read(b, sizeof b)) p.write(b, k);
-  f.close();
+  uint32_t no = nos[n - 1];
+  File m = LittleFS.open(shiftPath(no), "r");
+  if (!m) return false;
+  File r = LittleFS.open(rawPath(no), "r");
+  PrintOut o(p);
+  o.str("RAW,BEGIN,"); o.str(shiftFile(no).c_str()); o.str(","); o.num(r ? (long)r.size() : 0L); o.str("\r\n");
+  uint8_t b[96];
+  while (size_t k = m.read(b, sizeof b)) p.write(b, k);
+  m.close();
+  if (r) {
+    while (int k = r.read(b, sizeof b)) rawPrintB64(o, b, k);
+    r.close();
+  }
+  o.str("RAW,END\r\n");
   return true;
 }
 
@@ -366,6 +496,8 @@ void modemSetup() {
   if (fsOk) {
     LittleFS.mkdir(DIR);
     LittleFS.remove(TMP);                    // хвост от выключения посреди записи
+    rawMux = xSemaphoreCreateMutex();
+    xTaskCreatePinnedToCore(rawTask, "raw", 3072, nullptr, 1, nullptr, 0);
   } else {
     Serial.println("[wifi] LittleFS не запустилась — смены сохраняться не будут");
   }
@@ -381,6 +513,7 @@ void modemSetup() {
   web.on("/drive", handleDrive);
   web.on("/shifts", handleShifts);
   web.on("/shift", handleShift);
+  web.on("/raw", handleRaw);
   web.on("/status", handleStatus);
   web.on("/cmd", handleCmd);
   web.on("/live", handleLive);

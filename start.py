@@ -38,7 +38,7 @@ def virtual_board_exe():
     if not gxx:
         sys.exit("Виртуальной платы нет, а собрать её нечем: нужен g++ (MinGW / llvm-mingw в Windows, build-essential в Linux).")
     print("Собираю виртуальную плату (настоящая прошивка src/main.cpp + lib/blackbox)…")
-    cmd = [gxx, "-std=c++17", "-O2", "-DARDUINO_ARCH_ESP32", "-I" + VB_DIR, "-I" + os.path.join(ROOT, "include"),
+    cmd = [gxx, "-std=c++17", "-O2", "-ffp-contract=off", "-DARDUINO_ARCH_ESP32", "-DVBOARD", "-I" + VB_DIR, "-I" + os.path.join(ROOT, "include"),
            "-I" + os.path.join(ROOT, "lib", "blackbox"), os.path.join(VB_DIR, "vboard.cpp"),
            os.path.join(ROOT, "src", "main.cpp")] + glob.glob(os.path.join(ROOT, "lib", "blackbox", "*.cpp")) + ["-o", VB_EXE]
     cmd += ["-static", "-lws2_32", "-lwinmm"] if os.name == "nt" else ["-pthread"]

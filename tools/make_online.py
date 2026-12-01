@@ -8,7 +8,8 @@ out = os.path.join(root, "wokwi-online")
 os.makedirs(out, exist_ok=True)
 files = {"src/main.cpp": "rover.cpp", "include/config.h": "config.h",
          "lib/blackbox/blackbox.h": "blackbox.h", "lib/blackbox/blackbox.cpp": "blackbox.cpp",
-         "lib/blackbox/recorder.h": "recorder.h", "lib/blackbox/recorder.cpp": "recorder.cpp",
+         "lib/blackbox/pipeline.h": "pipeline.h", "lib/blackbox/pipeline.cpp": "pipeline.cpp",
+         "lib/blackbox/rawlog.h": "rawlog.h", "lib/blackbox/rawlog.cpp": "rawlog.cpp",
          "lib/blackbox/nav.h": "nav.h", "lib/blackbox/nav.cpp": "nav.cpp",
          "lib/blackbox/fastmath.h": "fastmath.h", "include/rc_proto.h": "rc_proto.h",
          "diagram.json": "diagram.json"}

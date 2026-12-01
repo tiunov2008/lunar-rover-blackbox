@@ -8,3 +8,5 @@ serve.log
 __pycache__/
 tools/virtual_board/vboard
 tools/virtual_board/vboard.exe
+tools/replay/replay_local
+tools/replay/replay_local.exe

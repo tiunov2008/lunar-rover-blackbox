@@ -25,7 +25,9 @@ function shiftName(fileName, n) {
   return fileName ? fileName.replace(/\.(csv|txt)$/i, '') : `вставка ${n}`;
 }
 
-function addShift(text, fileName) {
+// opts.journalOnly — с ESP32 пришёл только журнал платы (нарушения и итог), пересчитать графики было нечем;
+// opts.warn — предупреждение пересчёта (tools/replay)
+function addShift(text, fileName, opts = {}) {
   const dup = fileName && state.shifts.find((s) => s.fileName === fileName && s.raw.length);
   if (dup && dup.rawText === text) { openShift(dup); return true; }
   let shift;
@@ -38,6 +40,8 @@ function addShift(text, fileName) {
   shift.name = shiftName(fileName, state.shifts.length + 1);
   shift.fileName = fileName || `shift_${state.shifts.length + 1}.csv`;
   shift.rawText = text;
+  shift.journalOnly = !!opts.journalOnly;
+  if (opts.warn) shift.warnings.push(opts.warn);
   state.shifts.push(shift);
   renderShiftList();
   openShift(shift);
@@ -331,10 +335,56 @@ async function loadRemote(id, auto = false) {
   try {
     const r = await fetch(`${remote.base}shift?id=${encodeURIComponent(id)}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    let text = await r.text();
+    let opts = {};
+    // Новая прошивка хранит только журнал платы и сырую запись датчика: отсчёты (D) пересчитывает
+    // ноутбук тем же кодом (tools/replay через POST /replay у tools/serve.py)
+    if (!/^D,/m.test(text)) {
+      const rep = await replayRemote(id, text);
+      if (rep.text) { text = rep.text; opts = { warn: rep.warn }; } else opts = { journalOnly: true, warn: rep.warn };
+    }
     if (auto && state.cur?.live) return; // пока качали, открылась живая смена: она важнее
-    addShift(await r.text(), id);
+    addShift(text, id, opts);
   } catch (e) {
     showError(`Смена ${id} не загрузилась: ${e.message}`);
+  }
+}
+
+// Сырая запись смены с ESP32 (/raw?id=) → пересчёт на ноутбуке (POST /replay у tools/serve.py).
+// { text } — полная выгрузка; без text — пересчитать не вышло (warn — почему)
+async function replayRemote(id, journal) {
+  if (!/^https?:$/.test(location.protocol)) return { warn: '' };   // страница открыта файлом: сервера пересчёта нет
+  let raw;
+  try {
+    const r = await fetch(`${remote.base}raw?id=${encodeURIComponent(id)}`, { cache: 'no-store', signal: AbortSignal.timeout(60000) });
+    if (!r.ok) return { warn: r.status === 404 ? 'Сырой записи этой смены на плате нет.' : `Сырая запись не скачалась: HTTP ${r.status}.` };
+    raw = new Uint8Array(await r.arrayBuffer());
+  } catch (e) {
+    return { warn: `Сырая запись не скачалась: ${e.message}.` };
+  }
+  let b64 = '';
+  for (let i = 0; i < raw.length; i += 0x8000) b64 += String.fromCharCode.apply(null, raw.subarray(i, i + 0x8000));
+  b64 = btoa(b64);
+  try {
+    const r = await fetch(`${location.origin}/replay`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: id, journal, raw: b64 }), signal: AbortSignal.timeout(60000),
+    });
+    if (!r.ok) {
+      let msg = `HTTP ${r.status}`;
+      try { msg = (await r.json()).error || msg; } catch {}
+      return { warn: `Пересчёт на ноутбуке не удался: ${msg}.` };
+    }
+    let warn = '';
+    try {
+      const h = r.headers.get('X-Replay-Warning');
+      if (h) warn = new TextDecoder().decode(Uint8Array.from(atob(h), (c) => c.charCodeAt(0)));
+    } catch {}
+    // «Пересчитано: N отсчётов…» — не предупреждение, показываем только ВНИМАНИЕ
+    const i = warn.indexOf('ВНИМАНИЕ:');
+    return { text: await r.text(), warn: i >= 0 ? warn.slice(i).replace(/\s+/g, ' ').trim() : '' };
+  } catch (e) {
+    return { warn: `Пересчёт на ноутбуке не удался: ${e.message}.` };
   }
 }
 
@@ -551,7 +601,10 @@ function openShift(shift) {
   state.follow = false;
 
   const warns = [...shift.warnings];
-  if (shift.empty) warns.unshift('В выгрузке нет отсчётов: смена не записывалась.');
+  if (shift.journalOnly) {
+    warns.unshift('С платы пришёл только журнал нарушений и итог. Графики и маршрут пересчитывает ноутбук из сырой записи: '
+      + 'откройте страницу через start.py (или python tools/serve.py) и выберите смену ещё раз.');
+  } else if (shift.empty) warns.unshift('В выгрузке нет отсчётов: смена не записывалась.');
   if (s?.overturned) warns.unshift('По итогам смены ровер опрокинулся.');
   $('warnings').hidden = !warns.length;
   $('warnings').textContent = warns.join(' ');
@@ -590,7 +643,7 @@ function renderSide(shift) {
     list.appendChild(b);
   });
   if (!n) list.innerHTML = '<p class="empty-note">Ровер прошёл смену без нарушений.</p>';
-  if (shift.empty) {
+  if (shift.empty && !(shift.journalOnly && n)) {
     $('sideTitle').textContent = 'Нет данных';
     list.innerHTML = '<p class="empty-note">Отсчётов нет: смена не записывалась. Запустите смену и сделайте выгрузку снова (команда d).</p>';
   }

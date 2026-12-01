@@ -14,7 +14,7 @@
 //  --moon — сила тяжести Луны, --port N — другой порт Serial (управление N+1).
 //
 //  Сборка (start.py делает её сам, если нет vboard.exe):
-//    g++ -std=c++17 -O2 -DARDUINO_ARCH_ESP32 -Itools/virtual_board -Iinclude -Ilib/blackbox \
+//    g++ -std=c++17 -O2 -ffp-contract=off -DARDUINO_ARCH_ESP32 -DVBOARD -Itools/virtual_board -Iinclude -Ilib/blackbox \
 //        tools/virtual_board/vboard.cpp src/main.cpp lib/blackbox/*.cpp -o tools/virtual_board/vboard \
 //        (Windows: + -static -lws2_32 -lwinmm)
 // =====================================================================
@@ -44,6 +44,8 @@ typedef int sock_t;
 #include "Wire.h"
 #include "config.h"
 #include "nav.h"
+#include "blackbox.h"
+#include "rawlog.h"
 #include "../../test/rover_sim.h"
 
 #include <atomic>
@@ -54,9 +56,66 @@ typedef int sock_t;
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
+#include <algorithm>
 
 void setup();
 void loop();
+
+// ---------------------------------------------------------------------
+//  «Флеш» виртуальной платы: последняя смена в памяти (сырая запись + журнал), выгрузка по d
+//  тем же блоком RAW,BEGIN…RAW,END, что у ESP32 (src/modem.cpp), — мост пересчитает её tools/replay
+// ---------------------------------------------------------------------
+static std::mutex rawMx;
+static std::vector<uint8_t> rawCur, rawSaved;
+static std::string journalSaved;
+static uint32_t shiftNo = 0, savedNo = 0;
+struct StrOutVB : Out {
+  std::string s;
+  void str(const char* p) override { s += p; }
+};
+void modemShiftStart(const RawHeader& h) {
+  std::lock_guard<std::mutex> lk(rawMx);
+  rawCur.assign((const uint8_t*)&h, (const uint8_t*)&h + sizeof h);
+  shiftNo++;
+}
+void modemRaw(const RawRec& r) {
+  std::lock_guard<std::mutex> lk(rawMx);
+  if (!rawCur.empty()) rawCur.insert(rawCur.end(), (const uint8_t*)&r, (const uint8_t*)&r + sizeof r);
+}
+void modemShiftEnded(const BlackBox& box, uint32_t endT) {
+  StrOutVB j;
+  rawPrintMeta(j, box, endT);
+  std::lock_guard<std::mutex> lk(rawMx);
+  if (!rawCur.empty()) {
+    RawRec e{};
+    e.dms = RAW_END;
+    e.raw[0] = (int16_t)(endT & 0xFFFF);
+    e.raw[1] = (int16_t)(endT >> 16);
+    rawCur.insert(rawCur.end(), (const uint8_t*)&e, (const uint8_t*)&e + sizeof e);
+  }
+  rawSaved.swap(rawCur);
+  rawCur.clear();
+  journalSaved = j.s;
+  savedNo = shiftNo;
+}
+bool modemDumpSaved(Print& p) {
+  std::lock_guard<std::mutex> lk(rawMx);
+  if (journalSaved.empty()) return false;
+  struct PO : Out {
+    Print& p;
+    explicit PO(Print& x) : p(x) {}
+    void str(const char* s) override { p.print(s); }
+  } o(p);
+  char name[32];
+  snprintf(name, sizeof name, "smena_%03u.csv", (unsigned)savedNo);
+  o.str("RAW,BEGIN,"); o.str(name); o.str(","); o.num((long)rawSaved.size()); o.str("\r\n");
+  o.str(journalSaved.c_str());
+  for (size_t i = 0; i < rawSaved.size(); i += 96)
+    rawPrintB64(o, rawSaved.data() + i, (int)std::min<size_t>(96, rawSaved.size() - i));
+  o.str("RAW,END\r\n");
+  return true;
+}
 
 // ---------------------------------------------------------------------
 //  Время, пины, зуммер

@@ -4,8 +4,12 @@
 
 Wokwi в VS Code отдаёт Serial платы по сети (rfc2217ServerPort в wokwi.toml).
 Скрипт подключается к нему, печатает всё, что пишет ящик, и как только смена
-закрыта (строка S,...), сам отправляет 'd' и сохраняет выгрузку DUMP,BEGIN…DUMP,END
-в папку shifts/ (файл shift_ГГГГММДД_ЧЧММСС.csv). Этот файл открывается в веб-странице.
+закрыта (строка S,...), сам отправляет 'd' и забирает смену. Плата отдаёт её блоком
+RAW,BEGIN,<имя>,<байт> → журнал платы (DUMP,BEGIN…DUMP,END без отсчётов) → сырая запись
+строками R,<base64> → RAW,END. Скрипт кладёт сырую запись и журнал в shifts/raw/ и
+пересчитывает смену тем же кодом, что на плате (tools/replay, см. tools/replay_tool.py):
+полная выгрузка ложится в shifts/shift_ГГГГММДД_ЧЧММСС.csv и открывается в веб-странице.
+Старая прошивка (выгрузка DUMP,BEGIN…DUMP,END целиком) тоже понимается.
 
 Запуск (сначала запустите симулятор):
     pip install pyserial
@@ -18,8 +22,11 @@ f — последняя смена из флеша ESP32, q — выход.
 Настоящая плата по USB вместо Wokwi:  WOKWI_SERIAL=COM5 python tools/wokwi_dump.py
 (или python start.py --com COM5)
 """
-import os, sys, threading, time
+import base64, os, sys, threading, time
 from datetime import datetime
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from replay_tool import replay  # noqa: E402
 
 try:
     import serial
@@ -73,7 +80,7 @@ def main():
 
     threading.Thread(target=keys, daemon=True).start()
 
-    buf, dump = b"", None
+    buf, dump, rawblk = b"", None, None
     live_sess, live_seen, live_asks, live_ask_t = None, False, 0, 0.0
     live_f = None
     while not stop:
@@ -93,6 +100,28 @@ def main():
         while b"\n" in buf:
             raw, buf = buf.split(b"\n", 1)
             line = raw.decode("utf-8", "replace").rstrip("\r")
+            if rawblk is not None:                 # смена с платы: журнал + сырая запись
+                if line.startswith("R,"):
+                    try:
+                        rawblk["raw"] += base64.b64decode(line[2:])
+                    except Exception:
+                        rawblk["bad"] += 1
+                    continue
+                if line == "RAW,END":
+                    save_raw_shift(rawblk)
+                    rawblk = None
+                    continue
+                if line.startswith(("RAW,BEGIN", "[")) or not line:
+                    print(line)            # плата перезапустилась посреди выгрузки или пишет своё
+                    if line.startswith("RAW,BEGIN"):
+                        rawblk = new_raw_block(line)
+                    continue
+                rawblk["journal"].append(line)
+                continue
+            if line.startswith("RAW,BEGIN"):
+                rawblk = new_raw_block(line)
+                print(f"Забираю смену с платы ({line.split(',')[3] if len(line.split(',')) > 3 else '?'} байт сырой записи)…")
+                continue
             if dump is not None:
                 dump.append(line)
                 if line == "DUMP,END":
@@ -122,6 +151,35 @@ def main():
             if line.startswith("S,"):          # смена закрыта — забираем запись
                 time.sleep(0.2)
                 port.write(b"d")
+
+
+def new_raw_block(line):
+    f = line.split(",")
+    return {"name": f[2] if len(f) > 2 else "", "size": int(f[3]) if len(f) > 3 and f[3].isdigit() else -1,
+            "journal": [], "raw": b"", "bad": 0}
+
+
+def save_raw_shift(blk):
+    """Сырая запись + журнал → shifts/raw/, пересчёт → shifts/shift_*.csv"""
+    stamp = datetime.now().strftime("shift_%Y%m%d_%H%M%S")
+    rdir = os.path.join(OUT, "raw")
+    os.makedirs(rdir, exist_ok=True)
+    journal = "\r\n".join(blk["journal"]) + "\r\n"
+    with open(os.path.join(rdir, stamp + ".raw"), "wb") as f:
+        f.write(blk["raw"])
+    with open(os.path.join(rdir, stamp + ".journal.csv"), "w", encoding="utf-8", newline="") as f:
+        f.write(journal)
+    if blk["bad"] or (blk["size"] >= 0 and len(blk["raw"]) != blk["size"]):
+        print(f"ВНИМАНИЕ: сырая запись пришла не целиком ({len(blk['raw'])} из {blk['size']} байт, "
+              f"битых строк {blk['bad']}) — пересчитаю, что дошло")
+    out, msg = replay(blk["raw"], journal) if blk["raw"] else (None, "сырой записи нет")
+    if msg:
+        print(msg)
+    name = stamp + ".csv"
+    with open(os.path.join(OUT, name), "w", encoding="utf-8", newline="") as f:
+        f.write(out if out else journal)
+    what = "пересчитана с графиками и маршрутом" if out else "только журнал платы (без графиков)"
+    print(f"\n>>> Смена {blk['name']} сохранена: shifts/{name} — {what}; сырая запись в shifts/raw/\n")
 
 
 if __name__ == "__main__":

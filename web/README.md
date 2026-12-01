@@ -72,7 +72,7 @@ python tools/serve.py
 ```
 index.html, style.css, app.js   страница
 dump.js                         разбор формата выгрузки v1
-samples/shift_demo.csv          демо-смена: лунный маршрут из test/sim_shift.cpp через настоящие blackbox, nav и recorder
+samples/shift_demo.csv          демо-смена: лунный маршрут из test/sim_shift.cpp через настоящие pipeline, nav, blackbox и пересчёт сырой записи (как на ноутбуке)
 samples/shift_lift.csv          ровер на столе подняли рукой на 0,5 м, опустили, проехал, подняли ещё (?demo=lift)
 models/rover.glb                модель ровера, если положить (иначе упрощённая)
 vendor/, fonts/                 three.js 0.160, ApexCharts 3.49, Geist (лицензии рядом)

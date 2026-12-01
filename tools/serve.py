@@ -13,9 +13,12 @@
     GET /shifts         список смен JSON: [{"id", "name", "size", "mtime"}], новые сверху
     GET /shift?id=NAME  текст выгрузки (CSV)
     GET /live?s=&t=     живой режим (с ключом --live), формат как у ESP32, см. src/modem.cpp
+    POST /replay        пересчёт смены с ESP32: JSON {"name", "journal", "raw" (base64)} → полная
+                        выгрузка CSV (tools/replay, тот же код, что на плате). Копия — в shifts/
 Страница сама опрашивает /shifts, и новые файлы от tools/wokwi_dump.py
 появляются в списке слева без перезагрузки. Нужен только стандартный Python.
 """
+import base64
 import json
 import os
 import sys
@@ -26,6 +29,8 @@ from urllib.parse import parse_qs, urlparse
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 WEB = os.path.join(ROOT, "web")
 SHIFTS = os.path.join(ROOT, "shifts")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from replay_tool import replay  # noqa: E402
 
 
 LIVE = None  # (строки CFG/TH, отсчёты D, нарушения E, итог S) из файла для --live
@@ -165,6 +170,52 @@ class Handler(SimpleHTTPRequestHandler):
             self.wfile.write(body)
             return
         return super().do_GET()
+
+    def do_OPTIONS(self):   # CORS: страница с другого адреса шлёт JSON
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.end_headers()
+
+    def do_POST(self):
+        if urlparse(self.path).path != "/replay":
+            return self.send_json(404, {"error": "нет такого адреса"})
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+            req = json.loads(self.rfile.read(n).decode("utf-8"))
+            raw = base64.b64decode(req.get("raw") or "")
+            journal = req.get("journal") or ""
+            name = os.path.basename(str(req.get("name") or "smena")).rsplit(".", 1)[0] or "smena"
+        except Exception as e:
+            return self.send_json(400, {"error": f"плохой запрос: {e}"})
+        if not raw:
+            return self.send_json(400, {"error": "нет сырой записи"})
+        out, msg = replay(raw, journal, log=lambda m: print(m, flush=True))
+        if msg:
+            print(f"[replay {name}] {msg}", flush=True)
+        if not out:
+            return self.send_json(500, {"error": f"пересчёт не удался: {msg}"})
+        # копия на ноутбуке: смена с ESP32 останется, даже когда плата её сотрёт
+        try:
+            rdir = os.path.join(SHIFTS, "raw")
+            os.makedirs(rdir, exist_ok=True)
+            with open(os.path.join(rdir, f"esp_{name}.raw"), "wb") as f:
+                f.write(raw)
+            with open(os.path.join(rdir, f"esp_{name}.journal.csv"), "w", encoding="utf-8", newline="") as f:
+                f.write(journal)
+            with open(os.path.join(SHIFTS, f"esp_{name}.csv"), "w", encoding="utf-8", newline="") as f:
+                f.write(out)
+        except OSError as e:
+            print(f"[replay {name}] не сохранить копию: {e}", flush=True)
+        body = out.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/csv; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("X-Replay-Warning", base64.b64encode(msg.encode("utf-8")).decode() if msg else "")
+        self.send_header("Access-Control-Expose-Headers", "X-Replay-Warning")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def log_message(self, fmt, *args):
         if "/shifts" not in self.path and "/live" not in self.path:  # опросы не засоряют вывод

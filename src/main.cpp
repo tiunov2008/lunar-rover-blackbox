@@ -1,15 +1,17 @@
 // =====================================================================
 //  «Лунный автопилот» — бортовой чёрный ящик ровера
 //  Плата: ESP32 DevKit v1. Датчик MPU6050 (или HW-290 / GY-87 — на нём тот же MPU6050).
-//  Ящик считает не только стиль вождения, но и маршрут: положение от точки старта, высоту,
-//  путь и скорость (lib/blackbox/nav.cpp).
+//  На плате — только то, что нужно во время езды: крен, тангаж, ускорение, рывок, штрафы,
+//  светофор, пищалка, журнал нарушений и отчёт. Во флеш пишутся сырые показания датчика
+//  (lib/blackbox/rawlog.h); графики, маршрут и высоту ноутбук пересчитывает тем же кодом
+//  (lib/blackbox/pipeline.cpp, tools/replay).
 //
 //  Пины (diagram.json): SDA 21, SCL 22, кнопки «Завершить» 32 / «Новая» 33,
 //    светодиоды 25 / 26 / 27, зуммер 14, Serial — USB. Wi-Fi и хранение смен — src/modem.cpp,
 //    ходовая и радиопульт — src/drive.cpp. Версия для STM32 Blue Pill — в ветке bluepill.
 //
-//  Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения),
-//           f — последняя смена из флеша, l — живой поток для страницы, 8/2/4/6/5 — пробная езда, h — помощь
+//  Команды: e — завершить смену, n — новая смена, d — выгрузить последнюю смену (сырая запись),
+//           l — живой поток для страницы, 8/2/4/6/5 — пробная езда, h — помощь
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -18,8 +20,8 @@
 #include <math.h>
 #include "config.h"
 #include "blackbox.h"
-#include "nav.h"
-#include "recorder.h"
+#include "pipeline.h"
+#include "rawlog.h"
 
 // ---------- Пины ----------
 const uint32_t PIN_BTN_END = 32;
@@ -39,14 +41,27 @@ struct SerialOut : Out {
 } serialOut;
 
 BlackBox box;
-Recorder rec;      // бортовой самописец (команда d — выгрузка)
+Pipeline pipe;     // датчик → крен, тангаж, ускорение, рывок (lib/blackbox/pipeline.cpp)
 
 // ---------- Модем (Wi-Fi, хранение смен) — реализуется в src/modem.cpp ----------
 // Здесь пустые «слабые» версии: без modem.cpp прошивка собирается и работает как раньше.
 __attribute__((weak)) void modemSetup() {}
 __attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
-__attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
+// Плата хранит только сырые показания датчика (lib/blackbox/rawlog.h) и журнал нарушений с итогом:
+// всё остальное ноутбук пересчитывает тем же кодом (tools/replay)
+// Виртуальная плата (tools/virtual_board, -DVBOARD) хранит смену в памяти и задаёт эти четыре сама:
+// переопределять «слабые» функции в Windows (MinGW) ненадёжно
+#ifndef VBOARD
+__attribute__((weak)) void modemShiftStart(const RawHeader&) {}
+__attribute__((weak)) void modemRaw(const RawRec&) {}         // каждый отсчёт 50 Гц
+__attribute__((weak)) void modemShiftEnded(const BlackBox&, uint32_t) {}
 __attribute__((weak)) bool modemDumpSaved(Print&) { return false; }   // последняя смена из флеша
+#else
+void modemShiftStart(const RawHeader&);
+void modemRaw(const RawRec&);
+void modemShiftEnded(const BlackBox&, uint32_t);
+bool modemDumpSaved(Print&);
+#endif
 __attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}
 // Ходовая и радиопульт — src/drive.cpp (без него ровер работает как раньше, только ящик)
 __attribute__((weak)) void driveSetup() {}
@@ -99,11 +114,6 @@ void buzzTick(uint32_t now) {
 // =====================================================================
 //  MPU6050
 // =====================================================================
-struct Imu {
-  float a[3];   // ускорение, g (сырые оси датчика)
-  float w[3];   // угловая скорость, °/с
-};
-
 bool mpuWrite(uint8_t reg, uint8_t val) {
   return i2cWriteReg(MPU_ADDR, reg, val);
 }
@@ -116,15 +126,13 @@ bool mpuBegin() {
   return true;
 }
 
-bool mpuRead(Imu& m) {
+// raw: ax, ay, az, gx, gy, gz — регистры как есть (их же пишет сырая запись смены)
+bool mpuRead(int16_t raw[6]) {
   uint8_t b[14];
   if (!i2cReadRegs(MPU_ADDR, 0x3B, b, 14)) return false;
   int16_t r[7];
   for (int i = 0; i < 7; i++) r[i] = (int16_t)((b[2 * i] << 8) | b[2 * i + 1]);
-  for (int i = 0; i < 3; i++) {
-    m.a[i] = r[i] / 8192.0f;
-    m.w[i] = r[4 + i] / 65.5f;   // r[3] — температура
-  }
+  for (int i = 0; i < 3; i++) { raw[i] = r[i]; raw[3 + i] = r[4 + i]; }   // r[3] — температура
   return true;
 }
 
@@ -139,14 +147,10 @@ bool mpuRead(Imu& m) {
 //  Заодно |g0| — местное g (на Луне датчик покажет ≈0.165 земного):
 //  все ускорения делятся на него, поэтому пороги в долях g универсальны.
 // =====================================================================
-float R[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-float gLocal = 1.0f;          // модуль g при калибровке, в «земных g» датчика
-float gyroBias[3] = {0, 0, 0};
-
-void mul(const float v[3], float out[3]) {
-  for (int i = 0; i < 3; i++)
-    out[i] = R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2];
-}
+// калибровка смены живёт в pipe.cal (её же пишет заголовок сырой записи)
+float (&R)[3][3] = pipe.cal.R;
+float& gLocal = pipe.cal.gLocal;
+float (&gyroBias)[3] = pipe.cal.gyroBias;
 
 // Мелодия на время калибровки (≈1 с): играет без задержек, по тикам из цикла калибровки
 struct Note { uint16_t f, ms; };   // f = 0 — пауза
@@ -173,9 +177,9 @@ bool calibrate() {
     uint32_t t0 = millis();
     melodyTick(t0);
     buzzTick(t0);
-    Imu m;
-    if (mpuRead(m)) {
-      for (int i = 0; i < 3; i++) { sa[i] += m.a[i]; sw[i] += m.w[i]; }
+    int16_t r[6];
+    if (mpuRead(r)) {
+      for (int i = 0; i < 3; i++) { sa[i] += r[i] / MPU_ACC_LSB; sw[i] += r[3 + i] / MPU_GYRO_LSB; }
       n++;
     }
     while (millis() - t0 < 1000 / SAMPLE_HZ) { melodyTick(millis()); buzzTick(millis()); delay(1); }
@@ -218,62 +222,6 @@ bool calibrate() {
   R[1][0] = vx * vy * k;      R[1][1] = 1 - vx * vx * k;  R[1][2] = -vx;
   R[2][0] = -vy;              R[2][1] = vx;               R[2][2] = 1 - (vx * vx + vy * vy) * k;
   return true;
-}
-
-// =====================================================================
-//  Ориентация, положение, ускорение и рывок
-//  Ориентацию, скорость и положение от точки старта считает инерциальная
-//  навигация (lib/blackbox/nav.cpp): кватернион (фильтр Махони), продольная
-//  скорость с ZUPT на стоянках, положение и высота в 3D. Здесь — только
-//  сглаживание ускорения и рывок для штрафов.
-// =====================================================================
-Nav nav;
-float navMaxR = 0, navZmin = 0, navZmax = 0, navVmax = 0;   // для итога маршрута
-float accF = 0;                  // сглаженное продольное ускорение, доли g
-const int JW = (int)(JERK_WINDOW_S * SAMPLE_HZ + 0.5f);   // окно рывка, отсчётов
-float accHist[16];
-int   accIdx = 0;
-float jerk = 0;
-
-void resetFilter() {
-  nav.reset();
-  accF = jerk = 0;
-  for (float& v : accHist) v = 0;
-  accIdx = 0;
-}
-
-// Оси ровера: X — вперёд, Y — влево, Z — вверх.
-// Крен + : левый борт выше. Тангаж + : нос вверх.
-void process(const Imu& m, float dt, Sample& s) {
-  float a[3], wRaw[3], w[3];
-  mul(m.a, a);                                  // в «g датчика», оси ровера
-  for (int i = 0; i < 3; i++) wRaw[i] = m.w[i] - gyroBias[i];
-  mul(wRaw, w);
-
-  nav.update(a, w, dt, gLocal, driveHint());
-
-  // ФНЧ первого порядка, срез ACC_LPF_HZ: манёвр водителя длится доли секунды и дольше,
-  // а дрожь от грунтозацепов (~15 Гц) — это рельеф, за неё не штрафуем
-  static const float accAlpha = 1.0f - expf(-2.0f * 3.14159265f * ACC_LPF_HZ / SAMPLE_HZ);
-  accF += accAlpha * (nav.accFwd() - accF);
-
-  // Рывок: изменение ускорения за окно JERK_WINDOW_S
-  float old = accHist[accIdx];
-  accHist[accIdx] = accF;
-  accIdx = (accIdx + 1) % JW;
-  jerk = (accF - old) / JERK_WINDOW_S;
-
-  s.roll = nav.roll();
-  s.pitch = nav.pitch();
-  s.acc = accF;
-  s.jerk = jerk;
-  for (int i = 0; i < 3; i++) a[i] /= gLocal;  // вектор толчка — в долях местного g
-  s.ax = a[0]; s.ay = a[1]; s.az = a[2];
-  s.yaw = nav.yaw();
-  s.dist_mm = nav.dist() * 1000.0f;
-  s.dir = nav.dir();
-  s.x = nav.x(); s.y = nav.y(); s.z = nav.z();
-  s.v = nav.speed();
 }
 
 // =====================================================================
@@ -334,6 +282,7 @@ void putStr(char*& p, const char* s) { while (*s) *p++ = *s++; *p = 0; }
 uint32_t shiftStart = 0;
 uint32_t endT = 0;   // длительность завершённой смены
 
+uint32_t lastRecT = 0;      // t_ms прошлого отсчёта в сырой записи
 uint32_t lastSampleT = 0;   // время прошлого отсчёта датчика (0 — смена только началась)
 
 // =====================================================================
@@ -410,10 +359,8 @@ void newShift() {
   driveStop();                      // калибровка: ровер должен стоять
   serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
   bool ok = calibrate();
-  resetFilter();
+  pipe.reset();
   box.reset();
-  rec.reset();
-  navMaxR = navZmin = navZmax = navVmax = 0;
   serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
   serialOut.fix(gLocal, 3);
   serialOut.str(" (в земных g)\r\n");
@@ -423,42 +370,26 @@ void newShift() {
   serialOut.str(" баллов\r\n");
   shiftStart = millis();
   lastSampleT = 0;
+  lastRecT = 0;
+  RawHeader h;
+  memcpy(h.magic, RAW_MAGIC, 4);
+  h.version = 1; h.hz = SAMPLE_HZ; h.gLocal = gLocal;
+  for (int i = 0; i < 9; i++) h.R[i] = R[i / 3][i % 3];
+  for (int i = 0; i < 3; i++) h.gyroBias[i] = gyroBias[i];
+  h.reserved = 0;
+  modemShiftStart(h);
   liveSession++;
   if (liveOn) liveStart();
-}
-
-// Итог маршрута по инерциальной навигации (печатается после отчёта о стиле вождения)
-void navTrack(const Sample& s) {
-  float r = sqrtf(s.x * s.x + s.y * s.y);
-  if (r > navMaxR) navMaxR = r;
-  if (s.z < navZmin) navZmin = s.z;
-  if (s.z > navZmax) navZmax = s.z;
-  if (fabsf(s.v) > navVmax) navVmax = fabsf(s.v);
-}
-void printRoute() {
-  float x = nav.x(), y = nav.y();
-  float r = sqrtf(x * x + y * y);
-  serialOut.str("--- Маршрут (инерциальная навигация, от точки старта) ---\r\n");
-  serialOut.str("Пройдено:           "); serialOut.fix(nav.dist(), 2); serialOut.str(" м, макс. скорость ");
-  serialOut.fix(navVmax, 2); serialOut.str(" м/с\r\n");
-  serialOut.str("Конечная точка:     вперёд "); serialOut.fix(x, 2); serialOut.str(" м, влево ");
-  serialOut.fix(y, 2); serialOut.str(" м, до старта "); serialOut.fix(r, 2); serialOut.str(" м\r\n");
-  serialOut.str("Макс. удаление:     "); serialOut.fix(navMaxR, 2); serialOut.str(" м\r\n");
-  serialOut.str("Высота:             сейчас "); serialOut.fix(nav.z(), 2); serialOut.str(" м, от ");
-  serialOut.fix(navZmin, 2); serialOut.str(" до "); serialOut.fix(navZmax, 2); serialOut.str(" м\r\n");
-  serialOut.str("Курс:               "); serialOut.fix(nav.yaw(), 0); serialOut.str("° от начального (+ влево), остановок ");
-  serialOut.num((long)nav.zupts()); serialOut.str("\r\n============================================\r\n");
 }
 
 void endShift() {
   if (box.ended()) return;
   endT = millis() - shiftStart;
   box.endShift(endT);
-  printRoute();
   if (liveOn) { liveEvents(true); liveHeader(endT); }
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
-  modemShiftEnded(box, rec, endT);  // ESP32: сохранить смену во флеш для веб-страницы
+  modemShiftEnded(box, endT);       // ESP32: сырая запись + журнал во флеш; графики и маршрут считает ноутбук
 }
 
 void help();
@@ -466,14 +397,12 @@ void help();
 void command(char c) {
   if (c == 'e' || c == 'E') endShift();
   else if (c == 'n' || c == 'N') newShift();
-  else if (c == 'd' || c == 'D') {
-    // выгрузка занимает несколько секунд — во время смены она сорвала бы запись отсчётов
-    if (box.ended()) rec.dump(serialOut, box, endT);
-    else serialOut.str("Выгрузка доступна после завершения смены: сначала e (кнопка «Завершить смену»), потом d\r\n");
-  }
-  else if (c == 'f' || c == 'F') {
-    // последняя сохранённая смена из флеша (ESP32) — после перезагрузки, когда в ОЗУ записи уже нет
-    if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
+  else if (c == 'd' || c == 'D' || c == 'f' || c == 'F') {
+    // последняя сохранённая смена: сырая запись в base64 + журнал платы (RAW,BEGIN…RAW,END),
+    // ноутбук пересчитывает её тем же кодом (tools/replay). Выгрузка занимает секунды —
+    // во время смены она сорвала бы отсчёты
+    if (!box.ended()) serialOut.str("Выгрузка доступна после завершения смены: сначала e (кнопка «Завершить смену»), потом d\r\n");
+    else if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
   }
   else if (c == '8' || c == '2' || c == '4' || c == '6' || c == '5') driveTest(c);
   else if (c == 'l' || c == 'L') {
@@ -489,7 +418,7 @@ void command(char c) {
 void boxCommand(char c) { command(c); }
 
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), l — живой поток вкл/выкл, 8/2/4/6/5 — пробная езда 1 с (вперёд/назад/влево/вправо/стоп), h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить последнюю смену (пересчёт на ноутбуке), l — живой поток вкл/выкл, 8/2/4/6/5 — пробная езда 1 с (вперёд/назад/влево/вправо/стоп), h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
@@ -551,9 +480,9 @@ void loop() {
   if ((int32_t)(now - next) < 0) return;
   next = now + 1000 / SAMPLE_HZ;
 
-  Imu m;
+  int16_t raw[6];
   static uint16_t readFails = 0;
-  if (!mpuRead(m)) {
+  if (!mpuRead(raw)) {
     if (++readFails == SAMPLE_HZ) serialOut.str("ОШИБКА: MPU6050 не читается уже 1 с — проверьте провода SDA/SCL\r\n");
     return;
   }
@@ -564,10 +493,16 @@ void loop() {
 
   Sample s;
   s.t_ms = now - shiftStart;
-  process(m, dt, s);
+  int8_t hint = driveHint();
+  pipe.step(raw, dt, hint, s);
   box.update(s);
-  rec.add(s);
-  navTrack(s);
+  // сырая запись: ровно то, из чего ноутбук пересчитает этот отсчёт (tools/replay)
+  RawRec rr;
+  for (int i = 0; i < 6; i++) rr.raw[i] = raw[i];
+  rr.dms = (uint16_t)(s.t_ms - lastRecT < 65000 ? s.t_ms - lastRecT : 65000);
+  rr.hint = hint; rr.flags = 0;
+  lastRecT = s.t_ms;
+  modemRaw(rr);
   modemSample(box, s);              // ESP32: живой режим по Wi-Fi (src/modem.cpp)
   liveSample(s);                    // живой поток в Serial (команда l)
   if (box.overturned()) {           // ровер опрокинулся — смена окончена, сразу отчёт

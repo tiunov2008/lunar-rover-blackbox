@@ -13,6 +13,7 @@ on:
       - "start.sh"
       - "tools/serve.py"
       - "tools/wokwi_dump.py"
+      - "tools/replay_tool.py"
       - "tools/check_web.mjs"
       - ".github/workflows/web.yml"
   pull_request:
@@ -31,18 +32,24 @@ jobs:
       - uses: actions/checkout@v4
       - name: Тест штрафной логики и навигации на ПК
         run: |
-          g++ -std=c++17 -O1 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp -o bbtest
+          g++ -std=c++17 -O1 -Wall -Wextra -ffp-contract=off -DREC_SAMPLES=1000 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp -o bbtest
           ./bbtest
-      - name: Генератор демо-смены собирается и пишет корректную выгрузку
+      # sim_shift сам падает, если пересчёт сырой записи (как на ноутбуке) не совпал с расчётом на ходу (как на плате)
+      - name: Демо-смена через сырую запись; пересчёт совпадает с платой байт в байт
         run: |
-          g++ -std=c++17 -O1 -DREC_SAMPLES=4000 -Iinclude -Ilib/blackbox test/sim_shift.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp -o sim_shift
-          ./sim_shift /tmp/shift_demo.csv
+          g++ -std=c++17 -O1 -Wall -Wextra -ffp-contract=off -DREC_SAMPLES=4000 -Iinclude -Ilib/blackbox test/sim_shift.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp -o sim_shift
+          ./sim_shift /tmp/shift_demo.csv --raw /tmp/demo.raw
           grep -q '^DUMP,END' /tmp/shift_demo.csv
           ./sim_shift /tmp/shift_lift.csv lift
           grep -q '^DUMP,END' /tmp/shift_lift.csv
+      - name: Программа пересчёта tools/replay даёт ту же выгрузку
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -ffp-contract=off -Iinclude -Ilib/blackbox tools/replay/replay.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp -o replay
+          ./replay /tmp/demo.raw /tmp/demo.raw.journal.csv -o /tmp/replayed.csv
+          cmp /tmp/replayed.csv /tmp/shift_demo.csv
       - name: Виртуальная плата (настоящая прошивка src/main.cpp на ПК) собирается
         run: |
-          g++ -std=c++17 -O2 -DARDUINO_ARCH_ESP32 -Itools/virtual_board -Iinclude -Ilib/blackbox tools/virtual_board/vboard.cpp src/main.cpp lib/blackbox/*.cpp -o vboard -pthread
+          g++ -std=c++17 -O2 -ffp-contract=off -DARDUINO_ARCH_ESP32 -DVBOARD -Itools/virtual_board -Iinclude -Ilib/blackbox tools/virtual_board/vboard.cpp src/main.cpp lib/blackbox/*.cpp -o vboard -pthread
 
   firmware:
     runs-on: ubuntu-latest
@@ -96,6 +103,16 @@ jobs:
             0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
           ls -la remote/remote-full.bin
 
+      # Программа пересчёта смен для Windows: у пользователя может не быть g++ — мост и serve.py возьмут её
+      - name: replay.exe для Windows (пересчёт смены из сырой записи на ноутбуке)
+        run: |
+          sudo apt-get install -y -qq g++-mingw-w64-x86-64 > /dev/null
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -static -Iinclude -Ilib/blackbox tools/replay/replay.cpp \
+            lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp \
+            -o tools/replay/replay.exe
+          x86_64-w64-mingw32-strip tools/replay/replay.exe
+          ls -la tools/replay/replay.exe
+
       - name: Папка для wokwi.com (файлы плоско) и проверка, что она собирается без флагов
         run: |
           python tools/make_online.py
@@ -130,7 +147,7 @@ jobs:
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add firmware wokwi-online remote/remote-full.bin
+          git add firmware wokwi-online remote/remote-full.bin tools/replay/replay.exe
           git diff --cached --quiet && exit 0
           git commit -q -m "Прошивка ${GITHUB_SHA::7} [skip ci]"
           for i in 1 2 3; do
