@@ -1,6 +1,8 @@
 // =====================================================================
 //  «Лунный автопилот» — бортовой чёрный ящик ровера
 //  Плата: ESP32 DevKit v1. Датчик MPU6050 (или HW-290 / GY-87 — на нём тот же MPU6050).
+//  Ящик считает не только стиль вождения, но и маршрут: положение от точки старта, высоту,
+//  путь и скорость (lib/blackbox/nav.cpp).
 //
 //  Пины (diagram.json): SDA 21, SCL 22, кнопки «Завершить» 32 / «Новая» 33,
 //    светодиоды 25 / 26 / 27, зуммер 14, Serial — USB. Wi-Fi и хранение смен — src/modem.cpp,
@@ -16,7 +18,7 @@
 #include <math.h>
 #include "config.h"
 #include "blackbox.h"
-#include "fastmath.h"
+#include "nav.h"
 #include "recorder.h"
 
 // ---------- Пины ----------
@@ -50,7 +52,9 @@ __attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}
 __attribute__((weak)) void driveSetup() {}
 __attribute__((weak)) void driveLoop() {}    // каждый loop(), не блокирует
 __attribute__((weak)) void driveStop() {}
-__attribute__((weak)) void driveTest(char) {}  // пробная езда с клавиатуры: 8 2 4 6, 5 — стоп  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
+__attribute__((weak)) void driveTest(char) {}  // пробная езда с клавиатуры: 8 2 4 6, 5 — стоп
+// подсказка навигации: знак газа на пульте (−1/0/+1) или NAV_HINT_NONE, если пульта нет
+__attribute__((weak)) int8_t driveHint() { return NAV_HINT_NONE; }
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -217,95 +221,41 @@ bool calibrate() {
 }
 
 // =====================================================================
-//  Фильтр ориентации и вычисление ускорения и рывка
+//  Ориентация, положение, ускорение и рывок
+//  Ориентацию, скорость и положение от точки старта считает инерциальная
+//  навигация (lib/blackbox/nav.cpp): кватернион (фильтр Махони), продольная
+//  скорость с ZUPT на стоянках, положение и высота в 3D. Здесь — только
+//  сглаживание ускорения и рывок для штрафов.
 // =====================================================================
-const float DEG = 57.29578f;
-float roll = 0, pitch = 0;        // градусы
-float yaw = 0;                    // курс, градусы, без заворачивания
-float accF = 0;                   // сглаженное продольное ускорение, доли g
+Nav nav;
+float navMaxR = 0, navZmin = 0, navZmax = 0, navVmax = 0;   // для итога маршрута
+float accF = 0;                  // сглаженное продольное ускорение, доли g
 const int JW = (int)(JERK_WINDOW_S * SAMPLE_HZ + 0.5f);   // окно рывка, отсчётов
 float accHist[16];
 int   accIdx = 0;
 float jerk = 0;
-// Направление движения (эвристика): см. DIR_* в config.h
-int8_t   moveDir = 0;             // +1 вперёд, −1 назад, 0 стоит
-float    speedEst = 0;            // оценка скорости, м/с (интеграл ускорения с утечкой)
-uint32_t quietMs = 0;             // сколько подряд ровер «тихий»
-
-// угол в диапазон −180…180°
-float wrap180(float a) {
-  while (a > 180) a -= 360;
-  while (a < -180) a += 360;
-  return a;
-}
 
 void resetFilter() {
-  roll = pitch = yaw = accF = jerk = 0;
-  moveDir = 0; speedEst = 0; quietMs = 0;
+  nav.reset();
+  accF = jerk = 0;
   for (float& v : accHist) v = 0;
   accIdx = 0;
-}
-
-// Направление движения без одометрии.
-// Ровер стоит, если ≥ DIR_STOP_MS подряд нет вращения, тряски и продольного ускорения,
-// а оценка скорости почти ноль. Со стоянки знак первого заметного ускорения задаёт
-// направление: + вперёд, − назад. Дальше направление держится до следующей стоянки,
-// поэтому торможение при езде вперёд не превращается в «назад».
-// Ограничения: долгая ровная езда без тряски и с постоянной скоростью может быть принята
-// за стоянку (скорость из акселерометра «утекает»), и тогда следующее торможение будет
-// прочитано как трогание назад. Точное направление и путь даст только датчик оборотов колеса.
-int8_t direction(const float a[3], const float w[3], float dt) {
-  float g = gLocal * 9.80665f;                 // местное g, м/с²
-  speedEst += accF * g * dt;
-  speedEst -= speedEst * dt / DIR_SPEED_TAU_S;
-  float norm = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-  bool quiet = fabsf(w[0]) < DIR_STOP_GYRO_DPS && fabsf(w[1]) < DIR_STOP_GYRO_DPS &&
-               fabsf(w[2]) < DIR_STOP_GYRO_DPS && fabsf(norm - 1.0f) < DIR_STOP_VIB_G &&
-               fabsf(accF) < DIR_STOP_ACC_G && fabsf(speedEst) < DIR_STOP_SPEED_MS;
-  quietMs = quiet ? quietMs + (uint32_t)(dt * 1000 + 0.5f) : 0;
-  if (quietMs >= DIR_STOP_MS) { moveDir = 0; speedEst = 0; }
-  if (moveDir == 0 && fabsf(accF) >= DIR_START_G) moveDir = accF > 0 ? 1 : -1;
-  return moveDir;
 }
 
 // Оси ровера: X — вперёд, Y — влево, Z — вверх.
 // Крен + : левый борт выше. Тангаж + : нос вверх.
 void process(const Imu& m, float dt, Sample& s) {
   float a[3], wRaw[3], w[3];
-  mul(m.a, a);
+  mul(m.a, a);                                  // в «g датчика», оси ровера
   for (int i = 0; i < 3; i++) wRaw[i] = m.w[i] - gyroBias[i];
   mul(wRaw, w);
-  for (int i = 0; i < 3; i++) a[i] /= gLocal;    // теперь в долях местного g
 
-  // Углы по акселерометру (вектор «вверх» в осях ровера)
-  float accRoll  = fm_atan2(a[1], a[2]) * DEG;
-  float accPitch = fm_atan2(a[0], sqrtf(a[1] * a[1] + a[2] * a[2])) * DEG;
+  nav.update(a, w, dt, gLocal, driveHint());
 
-  // Комплементарный фильтр: гироскоп быстро, акселерометр медленно
-  // поправляет дрейф. Если |a| далеко от 1 g (ровер разгоняется/трясётся),
-  // акселерометру доверяем меньше.
-  float norm = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-  float trust = 1.0f - fabsf(norm - 1.0f) / TILT_GATE_G;
-  if (trust < 0) trust = 0;
-  float k = dt / (TILT_FILTER_TAU_S + dt) * trust;
-  // Курс (для проигрывания маршрута в вебе): скорость поворота вокруг вертикали мира
-  // из угловых скоростей в осях ровера (кинематика углов Эйлера), без заворачивания
-  float cr = cosf(roll / DEG), sr = sinf(roll / DEG), cp = cosf(pitch / DEG);
-  if (cp > 0.1f) yaw += (w[1] * sr + w[2] * cr) / cp * dt;
-  roll  += w[0] * dt;            // вращение вокруг X
-  pitch += -w[1] * dt;           // вращение вокруг Y (+ опускает нос)
-  roll  += k * wrap180(accRoll - roll);
-  pitch += k * (accPitch - pitch);
-  roll = wrap180(roll);                       // крен в диапазоне −180…180°
-  if (pitch > 90) pitch = 90;                 // тангаж не больше ±90°
-  if (pitch < -90) pitch = -90;
-
-  // Продольное ускорение без гравитации: a_x = a_лин + sin(тангаж)
-  float accLin = a[0] - fm_sin(pitch / DEG);
   // ФНЧ первого порядка, срез ACC_LPF_HZ: манёвр водителя длится доли секунды и дольше,
   // а дрожь от грунтозацепов (~15 Гц) — это рельеф, за неё не штрафуем
   static const float accAlpha = 1.0f - expf(-2.0f * 3.14159265f * ACC_LPF_HZ / SAMPLE_HZ);
-  accF += accAlpha * (accLin - accF);
+  accF += accAlpha * (nav.accFwd() - accF);
 
   // Рывок: изменение ускорения за окно JERK_WINDOW_S
   float old = accHist[accIdx];
@@ -313,14 +263,17 @@ void process(const Imu& m, float dt, Sample& s) {
   accIdx = (accIdx + 1) % JW;
   jerk = (accF - old) / JERK_WINDOW_S;
 
-  s.roll = roll;
-  s.pitch = pitch;
+  s.roll = nav.roll();
+  s.pitch = nav.pitch();
   s.acc = accF;
   s.jerk = jerk;
+  for (int i = 0; i < 3; i++) a[i] /= gLocal;  // вектор толчка — в долях местного g
   s.ax = a[0]; s.ay = a[1]; s.az = a[2];
-  s.yaw = yaw;
-  s.dist_mm = 0;                 // путь не считаем (одометрии на ровере нет), поле оставлено для формата выгрузки
-  s.dir = direction(a, w, dt);
+  s.yaw = nav.yaw();
+  s.dist_mm = nav.dist() * 1000.0f;
+  s.dir = nav.dir();
+  s.x = nav.x(); s.y = nav.y(); s.z = nav.z();
+  s.v = nav.speed();
 }
 
 // =====================================================================
@@ -437,7 +390,12 @@ void liveSample(const Sample& s) {
     serialOut.str(","); serialOut.fix(s.jerk, 1);
     serialOut.str(","); serialOut.num(lroundf(s.yaw));
     serialOut.str(","); serialOut.num(lroundf(s.dist_mm));
-    serialOut.str(","); serialOut.num(s.dir); serialOut.str("\r\n");
+    serialOut.str(","); serialOut.num(s.dir);
+    serialOut.str(","); serialOut.num(lroundf(s.x * 1000));   // положение от старта, мм
+    serialOut.str(","); serialOut.num(lroundf(s.y * 1000));
+    serialOut.str(","); serialOut.num(lroundf(s.z * 1000));
+    serialOut.str(","); serialOut.num(lroundf(s.v * 1000));   // скорость, мм/с
+    serialOut.str("\r\n");
   }
   bool sec = s.t_ms >= liveNextL;
   liveEvents(sec);
@@ -455,6 +413,7 @@ void newShift() {
   resetFilter();
   box.reset();
   rec.reset();
+  navMaxR = navZmin = navZmax = navVmax = 0;
   serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
   serialOut.fix(gLocal, 3);
   serialOut.str(" (в земных g)\r\n");
@@ -468,10 +427,34 @@ void newShift() {
   if (liveOn) liveStart();
 }
 
+// Итог маршрута по инерциальной навигации (печатается после отчёта о стиле вождения)
+void navTrack(const Sample& s) {
+  float r = sqrtf(s.x * s.x + s.y * s.y);
+  if (r > navMaxR) navMaxR = r;
+  if (s.z < navZmin) navZmin = s.z;
+  if (s.z > navZmax) navZmax = s.z;
+  if (fabsf(s.v) > navVmax) navVmax = fabsf(s.v);
+}
+void printRoute() {
+  float x = nav.x(), y = nav.y();
+  float r = sqrtf(x * x + y * y);
+  serialOut.str("--- Маршрут (инерциальная навигация, от точки старта) ---\r\n");
+  serialOut.str("Пройдено:           "); serialOut.fix(nav.dist(), 2); serialOut.str(" м, макс. скорость ");
+  serialOut.fix(navVmax, 2); serialOut.str(" м/с\r\n");
+  serialOut.str("Конечная точка:     вперёд "); serialOut.fix(x, 2); serialOut.str(" м, влево ");
+  serialOut.fix(y, 2); serialOut.str(" м, до старта "); serialOut.fix(r, 2); serialOut.str(" м\r\n");
+  serialOut.str("Макс. удаление:     "); serialOut.fix(navMaxR, 2); serialOut.str(" м\r\n");
+  serialOut.str("Высота:             сейчас "); serialOut.fix(nav.z(), 2); serialOut.str(" м, от ");
+  serialOut.fix(navZmin, 2); serialOut.str(" до "); serialOut.fix(navZmax, 2); serialOut.str(" м\r\n");
+  serialOut.str("Курс:               "); serialOut.fix(nav.yaw(), 0); serialOut.str("° от начального (+ влево), остановок ");
+  serialOut.num((long)nav.zupts()); serialOut.str("\r\n============================================\r\n");
+}
+
 void endShift() {
   if (box.ended()) return;
   endT = millis() - shiftStart;
   box.endShift(endT);
+  printRoute();
   if (liveOn) { liveEvents(true); liveHeader(endT); }
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
@@ -584,6 +567,7 @@ void loop() {
   process(m, dt, s);
   box.update(s);
   rec.add(s);
+  navTrack(s);
   modemSample(box, s);              // ESP32: живой режим по Wi-Fi (src/modem.cpp)
   liveSample(s);                    // живой поток в Serial (команда l)
   if (box.overturned()) {           // ровер опрокинулся — смена окончена, сразу отчёт

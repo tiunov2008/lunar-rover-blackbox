@@ -22,7 +22,8 @@ void Recorder::keepPeak(int16_t& cur, int16_t v) { if (abs(v) > abs(cur)) cur = 
 bool Recorder::same(const Rec& a, const Rec& b) const {
   return abs(a.roll - b.roll) < REC_DB_DEG && abs(a.pitch - b.pitch) < REC_DB_DEG &&
          abs(a.acc - b.acc) < REC_DB_ACC_CG && abs(a.jerk - b.jerk) < REC_DB_JERK_DGPS &&
-         abs(a.yaw - b.yaw) < REC_DB_YAW_DEG && a.dist_cm == b.dist_cm && a.dirc == b.dirc;
+         abs(a.yaw - b.yaw) < REC_DB_YAW_DEG && a.dist_cm == b.dist_cm && a.dirc == b.dirc &&
+         a.x_cm == b.x_cm && a.y_cm == b.y_cm && a.z_cm == b.z_cm && abs(a.v_mms - b.v_mms) < REC_DB_SPEED_MMS;
 }
 
 void Recorder::flush() {
@@ -42,16 +43,19 @@ void Recorder::add(const Sample& s) {
   float cm = s.dist_mm / 10.0f;
   Rec r{0, clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10),
         clamp16(s.yaw), (uint16_t)(cm < 0 ? 0 : cm > 16383 ? 16383 : cm),
-        (uint16_t)(s.dir > 0 ? 1 : s.dir < 0 ? 2 : 0)};
+        (uint16_t)(s.dir > 0 ? 1 : s.dir < 0 ? 2 : 0),
+        clamp16(s.x * 100), clamp16(s.y * 100), clamp16(s.z * 100), clamp16(s.v * 1000)};
   if (!has_) { pend_ = r; has_ = true; }
   else {                                         // копим пик по модулю за окно
     keepPeak(pend_.roll, r.roll);
     keepPeak(pend_.pitch, r.pitch);
     keepPeak(pend_.acc, r.acc);
     keepPeak(pend_.jerk, r.jerk);
-    pend_.yaw = r.yaw;            // курс и путь — последнее значение окна, а не пик
+    pend_.yaw = r.yaw;            // курс, путь, положение, скорость — последнее значение окна, а не пик
     pend_.dist_cm = r.dist_cm;
     pend_.dirc = r.dirc;
+    pend_.x_cm = r.x_cm; pend_.y_cm = r.y_cm; pend_.z_cm = r.z_cm;
+    pend_.v_mms = r.v_mms;
   }
   if (!started_) { started_ = true; lastT_ = s.t_ms; flush(); return; }
   if (s.t_ms - lastT_ >= period) { lastT_ += period; flush(); }   // ровная сетка времени
@@ -82,7 +86,11 @@ void Recorder::dump(Out& o, const BlackBox& box, uint32_t now_ms) const {
     o.fix(r.jerk / 10.0f, 1); o.str(",");
     o.num(r.yaw); o.str(",");
     o.num((long)r.dist_cm * 10); o.str(",");
-    o.num(r.dirc == 1 ? 1 : r.dirc == 2 ? -1 : 0); o.str("\r\n");
+    o.num(r.dirc == 1 ? 1 : r.dirc == 2 ? -1 : 0); o.str(",");
+    o.num((long)r.x_cm * 10); o.str(",");
+    o.num((long)r.y_cm * 10); o.str(",");
+    o.num((long)r.z_cm * 10); o.str(",");
+    o.num(r.v_mms); o.str("\r\n");
   }
   for (int i = 0; i < box.eventCount(); i++) box.printEventCsv(o, i);
   box.printSummaryCsv(o);

@@ -69,9 +69,13 @@
               <div><dt>Ускорение</dt><dd id="rAcc" class="mono"></dd></div>
               <div><dt>Рывок</dt><dd id="rJerk" class="mono"></dd></div>
               <div><dt id="lMove">Скорость и путь</dt><dd id="rMove" class="mono"></dd></div>
+              <div><dt>От старта</dt><dd id="rHome" class="mono"></dd></div>
+              <div><dt>Высота</dt><dd id="rAlt" class="mono"></dd></div>
               <div><dt>Балл</dt><dd id="rScore" class="mono"></dd></div>
             </dl>
+            <div id="status" class="status-pill" role="status" aria-live="polite"></div>
             <div id="eventCard" class="event-card" hidden></div>
+            <canvas id="minimap" class="minimap" aria-label="Карта маршрута: щелчок переносит плеер в эту точку"></canvas>
             <div id="toast" class="toast" role="status" hidden></div>
             <div id="overturned" class="overturn" hidden>Ровер опрокинулся</div>
             <button type="button" class="btn show-btn" id="showBtn" title="Клавиша F">На весь экран</button>
@@ -80,6 +84,7 @@
               <button type="button" class="seg" data-view="side">Сбоку</button>
               <button type="button" class="seg" data-view="top">Сверху</button>
               <button type="button" class="seg" data-view="free">Свободно</button>
+              <button type="button" class="seg" data-view="map">Карта</button>
             </div>
           </section>
 
@@ -101,10 +106,39 @@
                 <button type="button" class="seg" data-speed="4">4×</button>
                 <button type="button" class="seg" data-speed="10">10×</button>
               </div>
+              <button type="button" class="seg seg--solo" id="soundBtn" aria-pressed="false" title="Писк при нарушении, как зуммер на ровере">Звук</button>
             </div>
           </section>
 
           </div>
+
+          <section class="report-block" id="report" aria-label="Итог смены">
+            <div class="block-head">
+              <h2 id="reportTitle">Итог смены</h2>
+              <span class="grow"></span>
+              <button type="button" class="btn btn--quiet" id="printBtn">Печать или PDF</button>
+            </div>
+            <div id="reportBody" class="report"></div>
+          </section>
+
+          <section class="route-block" id="routeBlock" aria-label="Маршрут">
+            <div class="block-head">
+              <h2>Маршрут от точки старта</h2>
+              <span class="grow"></span>
+              <span id="routeNote" class="muted small"></span>
+            </div>
+            <div class="route">
+              <div class="route__plan">
+                <canvas id="routeMap" class="route__map" aria-label="План маршрута: щелчок переносит плеер в эту точку"></canvas>
+                <p class="muted small">Вид сверху. Вверх — куда смотрел нос на старте, кольца — 1, 2, 5, 10 м от старта. Цветом — участки нарушений.</p>
+              </div>
+              <div class="route__side">
+                <dl id="routeStats" class="route__stats"></dl>
+                <div class="chart__label"><span>Профиль высоты по пути</span><span id="lblProfile" class="mono muted"></span></div>
+                <canvas id="routeProfile" class="route__profile" aria-label="Профиль высоты"></canvas>
+              </div>
+            </div>
+          </section>
 
           <section class="charts-block" aria-label="Графики">
             <div class="block-head">
@@ -119,6 +153,8 @@
               <div class="chart"><div class="chart__label"><span>Продольное ускорение, g</span><span id="lblAcc" class="mono muted"></span></div><div class="chart__plot" id="chAcc"></div></div>
               <div class="chart"><div class="chart__label"><span>Рывок, g/с</span><span id="lblJerk" class="mono muted"></span></div><div class="chart__plot" id="chJerk"></div></div>
               <div class="chart"><div class="chart__label"><span id="ttlSpeed">Скорость, м/с</span><span id="lblSpeed" class="mono muted"></span></div><div class="chart__plot" id="chSpeed"></div></div>
+              <div class="chart" id="boxAlt"><div class="chart__label"><span>Высота над точкой старта, м</span><span id="lblAlt" class="mono muted"></span></div><div class="chart__plot" id="chAlt"></div></div>
+              <div class="chart" id="boxHome"><div class="chart__label"><span>Удаление от точки старта, м</span><span id="lblHome" class="mono muted"></span></div><div class="chart__plot" id="chHome"></div></div>
               <div class="chart" id="boxYaw"><div class="chart__label"><span>Курс, °</span><span id="lblYaw" class="mono muted"></span></div><div class="chart__plot" id="chYaw"></div></div>
               <div class="chart"><div class="chart__label"><span>Балл</span><span id="lblScore" class="mono muted"></span></div><div class="chart__plot" id="chScore"></div></div>
             </div>

@@ -9,6 +9,7 @@ os.makedirs(out, exist_ok=True)
 files = {"src/main.cpp": "rover.cpp", "include/config.h": "config.h",
          "lib/blackbox/blackbox.h": "blackbox.h", "lib/blackbox/blackbox.cpp": "blackbox.cpp",
          "lib/blackbox/recorder.h": "recorder.h", "lib/blackbox/recorder.cpp": "recorder.cpp",
+         "lib/blackbox/nav.h": "nav.h", "lib/blackbox/nav.cpp": "nav.cpp",
          "lib/blackbox/fastmath.h": "fastmath.h", "include/rc_proto.h": "rc_proto.h",
          "diagram.json": "diagram.json"}
 # остальные .cpp из src/ (например, modem.cpp с Wi-Fi) — тоже в проект

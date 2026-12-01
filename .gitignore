@@ -6,3 +6,5 @@
 shifts/
 serve.log
 __pycache__/
+tools/virtual_board/vboard
+tools/virtual_board/vboard.exe

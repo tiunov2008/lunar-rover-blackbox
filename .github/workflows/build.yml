@@ -29,10 +29,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Тест штрафной логики на ПК
+      - name: Тест штрафной логики и навигации на ПК
         run: |
-          g++ -std=c++17 -O1 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o bbtest
+          g++ -std=c++17 -O1 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp -o bbtest
           ./bbtest
+      - name: Генератор демо-смены собирается и пишет корректную выгрузку
+        run: |
+          g++ -std=c++17 -O1 -DREC_SAMPLES=4000 -Iinclude -Ilib/blackbox test/sim_shift.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp -o sim_shift
+          ./sim_shift /tmp/shift_demo.csv
+          grep -q '^DUMP,END' /tmp/shift_demo.csv
+          ./sim_shift /tmp/shift_lift.csv lift
+          grep -q '^DUMP,END' /tmp/shift_lift.csv
+      - name: Виртуальная плата (настоящая прошивка src/main.cpp на ПК) собирается
+        run: |
+          g++ -std=c++17 -O2 -DARDUINO_ARCH_ESP32 -Itools/virtual_board -Iinclude -Ilib/blackbox tools/virtual_board/vboard.cpp src/main.cpp lib/blackbox/*.cpp -o vboard -pthread
 
   firmware:
     runs-on: ubuntu-latest

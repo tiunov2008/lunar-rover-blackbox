@@ -107,7 +107,13 @@ class Handler(SimpleHTTPRequestHandler):
 
     def end_headers(self):
         self.send_header("Access-Control-Allow-Origin", "*")  # как у ESP32: страница может жить на другом адресе
+        if not any(k.lower() == b"cache-control" for k in self._hdr_names()):
+            # страница обновляется вместе с программой: браузер не должен держать старые app.js/dump.js
+            self.send_header("Cache-Control", "no-cache")
         super().end_headers()
+
+    def _hdr_names(self):
+        return [l.split(b":", 1)[0] for l in getattr(self, "_headers_buffer", []) if b":" in l]
 
     def send_json(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")

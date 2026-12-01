@@ -1,10 +1,12 @@
-// Проверка штрафной логики на ПК (без платы):
-//   g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o /tmp/bbtest && /tmp/bbtest
+// Проверка штрафной логики и навигации на ПК (без платы):
+//   g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp -o /tmp/bbtest && /tmp/bbtest
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include "blackbox.h"
 #include "recorder.h"
+#include "nav.h"
+#include "rover_sim.h"
 
 struct StdOut : Out {
   std::string buf;
@@ -177,8 +179,164 @@ int main() {
     b3.endShift(1000);
     o3.buf.clear();
     rec.dump(o3, b3, 1000);
-    CHECK(o3.buf.find("D,600,1,0,-1.80,9.5,54,240,-1\r\n") != std::string::npos);
+    CHECK(o3.buf.find("D,600,1,0,-1.80,9.5,54,240,-1,") != std::string::npos);
     CHECK(rec.total() == 10);
+  }
+
+  // 14. Положение в выгрузке: x, y, z в мм, скорость в мм/с
+  {
+    static Recorder rec;
+    BlackBox b4;
+    StdOut o4; o4.echo = false;
+    b4.begin(&o4);
+    rec.reset();
+    for (uint32_t t = 0; t <= 300; t += 20) {
+      Sample s{t, 0, 0, 0, 0};
+      s.x = 1.234f; s.y = -0.5f; s.z = 0.07f; s.v = 0.42f; s.dist_mm = 1500; s.dir = 1;
+      rec.add(s);
+    }
+    b4.endShift(300);
+    o4.buf.clear();
+    rec.dump(o4, b4, 300);
+    CHECK(o4.buf.find(",1500,1,1230,-500,70,420\r\n") != std::string::npos);
+  }
+
+  // 15. Инерциальная навигация на симуляторе: маршрут с поворотом, подъёмом и ездой назад
+  {
+    std::vector<SimSeg> route = {
+      {2.0f, 0, 1, 0, 0, 0, 10},          // стоим (калибровка — первая секунда)
+      {1.5f, 0.4f, 0.5f, 0, 0, 0, 10},    // разгон
+      {4.0f, 0.4f, 0.5f, 0, 0, 0, 10},    // прямо
+      {3.0f, 0.4f, 0.5f, 30, 0, 0, 10},   // поворот влево на 90°
+      {3.0f, 0.4f, 0.5f, 0, 12, 0, 8},    // въезд на горку 12°
+      {3.0f, 0.4f, 0.5f, 0, 0, 0, 8},     // съезд на ровное
+      {2.0f, 0.3f, 0.5f, 0, 0, 10, 8},    // боковой уклон
+      {1.5f, 0, 0.6f, 0, 0, 0, 10},       // торможение
+      {2.0f, 0, 1, 0, 0, 0, 10},          // стоим
+      {3.0f, -0.25f, 0.5f, 0, 0, 0, 10},  // назад
+      {1.0f, 0, 0.6f, 0, 0, 0, 10},
+      {2.0f, 0, 1, 0, 0, 0, 10},
+    };
+    for (int run = 0; run < 6; run++) {
+      int useHint = run % 2;
+      unsigned seed = 7 + run / 2 * 13;
+      RoverSim sim(route, seed);
+      SimCalib cal;
+      Nav nav;
+      nav.reset();
+      SimOut o;
+      double maxErr = 0;
+      bool calDone = false;
+      while (sim.step(o)) {
+        if (o.t <= 1.0) { cal.add(o); continue; }
+        if (!calDone) { cal.finish(); calDone = true; }
+        float a[3], w[3];
+        cal.apply(o, a, w);
+        nav.update(a, w, (float)RoverSim::DT, cal.g0(), useHint ? (int8_t)o.thr : NAV_HINT_NONE);
+        double e = std::hypot(nav.x() - o.x, nav.y() - o.y);
+        if (e > maxErr) maxErr = e;
+      }
+      double e = std::hypot(nav.x() - o.x, nav.y() - o.y);
+      printf("Навигация%s: путь %.2f м (истина %.2f), конец (%.2f, %.2f, %.2f) м, истина (%.2f, %.2f, %.2f), "
+             "ошибка %.2f м (%.1f%% пути), макс. %.2f м, курс %.1f° (истина %.1f°)\n",
+             useHint ? " с пультом" : " без пульта", nav.dist(), o.dist, nav.x(), nav.y(), nav.z(),
+             o.x, o.y, o.z, e, 100 * e / o.dist, maxErr, nav.yaw(), o.yaw);
+      CHECK(std::fabs(nav.yaw() - o.yaw) < 5);          // курс за смену уплыл меньше 5°
+      if (useHint) {
+        // с пультом (газ известен): конечная точка точнее 10% пути, путь ±12%, высота горки ±8 см
+        CHECK(e < 0.10 * o.dist);
+        CHECK(std::fabs(nav.dist() - o.dist) < 0.12 * o.dist);
+        CHECK(std::fabs(nav.z() - o.z) < 0.08);
+      } else {
+        // только IMU: тангаж в движении держит гироскоп, его шум (в симуляторе с запасом — 0.3 °/с)
+        // за 10–15 с даёт случайную ошибку 0.1–0.2° → скорость ошибается на 0.02–0.03 м/с².
+        // Проверяем, что оценка не «убегает» (нет разгона до потолка скорости), а путь — в пределах половины
+        // (на разных сидах шума ошибка пути 30–40%, порог 35% срабатывал через раз)
+        CHECK(e < 0.70 * o.dist);
+        CHECK(std::fabs(nav.dist() - o.dist) < 0.50 * o.dist);
+      }
+      CHECK(nav.still() && nav.speed() == 0);           // в конце стоим
+    }
+  }
+
+  // --- Ровер подняли рукой на ~0.45 м, подержали, опустили, потом проехал вперёд ---
+  // Модель должна подняться относительно точки старта (нуля калибровки) и вернуться на грунт
+  {
+    std::vector<SimSeg> route = {
+      {2.0f, 0, 1, 0, 0, 0, 10},                   // стоит, калибровка
+      {1.25f, 0, 0.8f, 0, 0, 0, 10, 0.4f},         // подняли
+      {3.5f, 0, 0.8f, 0, 0, 0, 10, 0},             // держат в руке
+      {1.25f, 0, 0.8f, 0, 0, 0, 10, -0.4f},        // опускают
+      {2.5f, 0, 0.8f, 0, 0, 0, 10, 0},             // поставили
+      {3.0f, 0.4f, 0.5f, 0, 0, 0, 10},             // поехал
+      {1.5f, 0, 0.6f, 0, 0, 0, 10},
+      {2.0f, 0, 1, 0, 0, 0, 10},
+    };
+    for (int run = 0; run < 4; run++) {
+      int useHint = run % 2;
+      RoverSim sim(route, 3 + run * 11);
+      SimCalib cal;
+      Nav nav;
+      nav.reset();
+      SimOut o;
+      bool calDone = false;
+      double zMax = 0, zTrueMax = 0, errHold = 0, xHand = 0;
+      while (sim.step(o)) {
+        if (o.t <= 1.0) { cal.add(o); continue; }
+        if (!calDone) { cal.finish(); calDone = true; }
+        float a[3], w[3];
+        cal.apply(o, a, w);
+        nav.update(a, w, (float)RoverSim::DT, cal.g0(), useHint ? (int8_t)o.thr : NAV_HINT_NONE);
+        zMax = std::max(zMax, (double)nav.z());
+        zTrueMax = std::max(zTrueMax, o.z);
+        if (o.t < 9.5) xHand = std::max(xHand, std::fabs((double)nav.x()));
+        if (o.t > 4.0 && o.t < 6.5) errHold = std::max(errHold, std::fabs(nav.z() - o.z));
+      }
+      printf("Подъём рукой%s: макс. высота %.2f м (истина %.2f), в руке ошибка до %.2f м, "
+             "в руке уехал на %.2f м, в конце z %.3f м, x %.2f м (истина %.2f)\n",
+             useHint ? " с пультом" : " без пульта", zMax, zTrueMax, errHold, xHand, nav.z(), nav.x(), o.x);
+      CHECK(xHand < 0.08);                                    // в руке колёса в воздухе — по плану не едет
+      CHECK(std::fabs(zMax - zTrueMax) < 0.25 * zTrueMax);   // поднялся почти на столько же
+      CHECK(errHold < 0.08);                                  // пока держат, высота не уплывает
+      CHECK(std::fabs(nav.z()) < 0.06);                       // поставили — вернулся на грунт
+      CHECK(nav.x() > 0.6);                                   // и потом поехал как обычно
+    }
+  }
+
+  // --- Медленно: подняли и опустили с постоянной скоростью 0.3 м/с по 2 с (ускорения почти нет) ---
+  // Ошибка, найденная на виртуальной плате: «ускорения нет 0.8 с» принималось за конец движения,
+  // настоящая скорость списывалась как дрейф, а торможение у стола давало ложный подъём
+  {
+    std::vector<SimSeg> route = {
+      {2.0f, 0, 1, 0, 0, 0, 10},
+      {2.2f, 0, 1.0f, 0, 0, 0, 10, 0.3f},          // поднимают 2 с
+      {3.0f, 0, 1.0f, 0, 0, 0, 10, 0},
+      {2.2f, 0, 1.0f, 0, 0, 0, 10, -0.3f},         // опускают 2 с
+      {3.0f, 0, 1.0f, 0, 0, 0, 10, 0},
+    };
+    for (int run = 0; run < 4; run++) {
+      int useHint = run % 2;
+      RoverSim sim(route, 5 + run * 13);
+      SimCalib cal;
+      Nav nav;
+      nav.reset();
+      SimOut o;
+      bool calDone = false;
+      double err = 0, zTrueMax = 0, tErr = 0;
+      while (sim.step(o)) {
+        if (o.t <= 1.0) { cal.add(o); continue; }
+        if (!calDone) { cal.finish(); calDone = true; }
+        float a[3], w[3];
+        cal.apply(o, a, w);
+        nav.update(a, w, (float)RoverSim::DT, cal.g0(), useHint ? (int8_t)o.thr : NAV_HINT_NONE);
+        if (std::fabs(nav.z() - o.z) > err) { err = std::fabs(nav.z() - o.z); tErr = o.t; }
+        zTrueMax = std::max(zTrueMax, o.z);
+      }
+      printf("Медленный подъём%s: истина до %.2f м, ошибка высоты до %.2f м (на %.1f с), в конце z %.3f м (истина %.3f)\n",
+             useHint ? " с пультом" : " без пульта", zTrueMax, err, tErr, nav.z(), o.z);
+      CHECK(err < 0.2);   // кратковременно, пока остаток скорости после остановки не снят (≤ 1 с)
+      CHECK(std::fabs(nav.z() - o.z) < 0.08);
+    }
   }
 
   printf("\n%s (%d ошибок)\n", fails ? "ТЕСТЫ НЕ ПРОШЛИ" : "ВСЕ ТЕСТЫ ПРОШЛИ", fails);
