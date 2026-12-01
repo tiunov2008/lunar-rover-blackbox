@@ -107,7 +107,6 @@ bool i2cReadRegs(uint8_t addr, uint8_t reg, uint8_t* buf, uint16_t n) {
 //  Зуммер: аппаратный ШИМ таймера на пине зуммера, без tone().
 //  Таймер и канал находятся по таблице пинов ядра (PinMap_TIM).
 // =====================================================================
-extern "C" void enableTimerClock(TIM_HandleTypeDef* htim);
 static TIM_TypeDef* bzTim = nullptr;
 static uint8_t bzCh = 1;
 static bool bzInv = false;
@@ -120,9 +119,7 @@ bool buzzerBegin(uint8_t pin) {
   uint32_t fn = pinmap_function(pn, PinMap_TIM);
   bzCh = STM_PIN_CHANNEL(fn);
   bzInv = STM_PIN_INVERTED(fn);
-  TIM_HandleTypeDef h = {};
-  h.Instance = bzTim;
-  enableTimerClock(&h);
+  enableTimerClock(bzTim);          // из ядра STM32duino (timer.h)
   pinmap_pinout(pn, PinMap_TIM);
   volatile uint32_t* ccmr = (bzCh <= 2) ? &bzTim->CCMR1 : &bzTim->CCMR2;
   uint32_t sh = ((bzCh - 1) & 1) * 8;
