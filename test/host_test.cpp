@@ -1,9 +1,10 @@
 // Проверка штрафной логики на ПК (без платы):
-//   g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp -o /tmp/bbtest && /tmp/bbtest
+//   g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o /tmp/bbtest && /tmp/bbtest
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include "blackbox.h"
+#include "recorder.h"
 
 struct StdOut : Out {
   std::string buf;
@@ -114,6 +115,40 @@ int main() {
   b.endShift(T);
   CHECK(out.buf.find("×60") != std::string::npos);
   CHECK(out.buf.find("ещё 20") != std::string::npos);
+
+  // 12. Самописец: запись, выгрузка, кольцо
+  {
+    static Recorder rec;
+    BlackBox b2;
+    StdOut o2; o2.echo = false;
+    b2.begin(&o2);
+    rec.reset();
+    o2.buf.clear();
+    rec.dump(o2, b2, 0);
+    CHECK(o2.buf.find("DUMP,EMPTY") != std::string::npos);
+    for (uint32_t t = 0; t < 5000; t += 20) {
+      Sample s{t, t > 2000 && t < 3000 ? 22.0f : 1.0f, 2, -0.12f, 0.5f, 0.1f, 0.38f, 0.92f};
+      b2.update(s);
+      rec.add(s);
+    }
+    CHECK(rec.total() == 50);
+    o2.buf.clear();
+    rec.dump(o2, b2, 5000);
+    CHECK(o2.buf.find("DUMP,BEGIN,1\r\nCFG,100,") == 0);
+    CHECK(o2.buf.find("H,10,50,0,5000,0") != std::string::npos);
+    CHECK(o2.buf.find("D,2100,22,2,-0.12,0.5") != std::string::npos);
+    CHECK(o2.buf.find("E,1,2020,0,2,") != std::string::npos);
+    CHECK(o2.buf.find(",0.10,0.38,0.92\r\n") != std::string::npos);
+    CHECK(o2.buf.find("S,") != std::string::npos);
+    CHECK(o2.buf.rfind("DUMP,END\r\n") == o2.buf.size() - 10);
+    // кольцо: пишем больше REC_SAMPLES
+    for (uint32_t t = 5000; t < 5000 + (REC_SAMPLES + 20) * 100; t += 100) rec.add(Sample{t, 0, 0, 0, 0});
+    o2.buf.clear();
+    rec.dump(o2, b2, 999999);
+    std::string h = "H,10," + std::to_string(REC_SAMPLES) + "," + std::to_string((50 + 20) * 100) + ",";
+    CHECK(o2.buf.find(h) != std::string::npos);
+    printf("--- пример выгрузки (начало) ---\n%s\n", o2.buf.substr(0, 420).c_str());
+  }
 
   printf("\n%s (%d ошибок)\n", fails ? "ТЕСТЫ НЕ ПРОШЛИ" : "ВСЕ ТЕСТЫ ПРОШЛИ", fails);
   return fails ? 1 : 0;

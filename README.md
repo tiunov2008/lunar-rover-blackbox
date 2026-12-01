@@ -145,5 +145,5 @@ wokwi.toml              настройки Wokwi для VS Code
 Тест логики без платы:
 
 ```
-g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp -o bbtest && ./bbtest
+g++ -std=c++17 -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o bbtest && ./bbtest
 ```

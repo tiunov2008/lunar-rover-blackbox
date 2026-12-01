@@ -2,7 +2,5 @@
 # Сначала соберите прошивку: PlatformIO → Build (или `pio run`)
 [wokwi]
 version = 1
-elf = ".pio/build/nucleo_c031c6/firmware.elf"
-firmware = ".pio/build/nucleo_c031c6/firmware.elf"
-# Порт для веб-интерфейса: последовательный порт симулятора доступен по TCP (RFC2217)
-rfc2217ServerPort = 4000
+elf = ".pio/build/bluepill/firmware.elf"
+firmware = ".pio/build/bluepill/firmware.elf"

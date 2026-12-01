@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Тест штрафной логики на ПК
         run: |
-          g++ -std=c++17 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp -o bbtest
+          g++ -std=c++17 -Wall -Wextra -Iinclude -Ilib/blackbox test/host_test.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp -o bbtest
           ./bbtest
 
   firmware:
@@ -27,11 +27,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install platformio
-      - name: Сборка прошивки для Nucleo-C031C6
-        run: pio run -e nucleo_c031c6
+      - name: Сборка прошивки для Blue Pill
+        run: pio run -e bluepill
       - uses: actions/upload-artifact@v4
         with:
-          name: firmware-nucleo_c031c6
+          name: firmware-bluepill
           path: |
-            .pio/build/nucleo_c031c6/firmware.elf
-            .pio/build/nucleo_c031c6/firmware.bin
+            .pio/build/bluepill/firmware.elf
+            .pio/build/bluepill/firmware.bin

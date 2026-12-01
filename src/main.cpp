@@ -1,18 +1,20 @@
 // =====================================================================
 //  «Лунный автопилот» — бортовой чёрный ящик ровера
-//  Плата: STM32 Nucleo-C031C6 (Arduino / STM32duino), датчик MPU6050
+//  Плата: STM32F103C8 «Blue Pill» (Arduino / STM32duino), датчик MPU6050
 //
 //  Подключение (как в diagram.json):
-//    MPU6050  SDA → D14 (PB9), SCL → D15 (PB8), адрес 0x68
-//    LCD1602 I2C (PCF8574, адрес 0x27) на той же шине
-//    Кнопка «Завершить смену»  D2 → GND   (в Wokwi также клавиша E)
-//    Кнопка «Новая смена»      D3 → GND   (в Wokwi также клавиша N)
-//    Светодиоды: зелёный D5, жёлтый D6, красный D7 (через 220 Ом)
-//    Зуммер D9
-//    Serial 115200 (USART2, PA2/PA3) — журнал и отчёт
+//    MPU6050  SDA → PB7, SCL → PB6 (I2C1), адрес 0x68, питание 3.3 В
+//    LCD1602 I2C (PCF8574, адрес 0x27) на той же шине, питание 5 В
+//    Кнопка «Завершить смену»  PA0 → GND   (в Wokwi также клавиша E)
+//    Кнопка «Новая смена»      PA1 → GND   (в Wokwi также клавиша N)
+//    Светодиоды: зелёный PB12, жёлтый PB13, красный PB14 (через 220 Ом)
+//    Зуммер PB0 (ШИМ TIM3)
+//    USART1 PA9/PA10 115200 — журнал, отчёт, команды (USB-UART / STLINK VCP)
+//    USART2 PA2/PA3  115200 — то же самое для радиомодема ESP32
+//                    (PA2 → ESP32 GPIO16 RX2, PA3 ← ESP32 GPIO17 TX2, общий GND)
 //
-//  Команды в Serial: e — завершить смену, n — новая смена,
-//                    t — вкл/выкл телеметрию для веб-интерфейса, h — помощь
+//  Команды: e — завершить смену, n — новая смена, d — выгрузить запись,
+//           h — помощь
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -21,33 +23,37 @@
 #include "config.h"
 #include "blackbox.h"
 #include "fastmath.h"
+#include "recorder.h"
 
 // ---------- Пины ----------
-const uint8_t PIN_BTN_END = D2;
-const uint8_t PIN_BTN_NEW = D3;
-const uint8_t PIN_LED_G   = D5;
-const uint8_t PIN_LED_Y   = D6;
-const uint8_t PIN_LED_R   = D7;
-const uint8_t PIN_BUZZER  = D9;
+const uint32_t PIN_BTN_END = PA0;
+const uint32_t PIN_BTN_NEW = PA1;
+const uint32_t PIN_LED_G   = PB12;
+const uint32_t PIN_LED_Y   = PB13;
+const uint32_t PIN_LED_R   = PB14;
+const uint32_t PIN_BUZZER  = PB0;
+const uint32_t PIN_SDA     = PB7;
+const uint32_t PIN_SCL     = PB6;
 
 const uint8_t MPU_ADDR = 0x68;
 const uint8_t LCD_ADDR = 0x27;
 
+// Второй порт — для радиомодема ESP32
+HardwareSerial Radio(PA3, PA2);   // RX, TX
+
 // ---------- Вывод в Serial через интерфейс Out ----------
+// Всё, что печатает ящик, уходит в оба порта: USB и радиомодем
 struct SerialOut : Out {
-  void str(const char* s) override { Serial.print(s); }
+  void str(const char* s) override { Serial.print(s); Radio.print(s); }
 } serialOut;
 
 BlackBox box;
+Recorder rec;      // бортовой самописец (команда d — выгрузка)
 
 // =====================================================================
 //  I2C без библиотеки Wire: HAL в режиме опроса.
-//  Wire + прерывания I2C занимают ~7 КБ, а флеша у C031C6 всего 32 КБ.
-//  Пины берутся из Arduino-разъёма Nucleo (D14 = SDA, D15 = SCL),
-//  поэтому код работает и на других Nucleo-64.
+//  Так компактнее Wire и работает на любой STM32 (пины — через PinMap ядра).
 // =====================================================================
-const uint8_t PIN_SDA = D14;
-const uint8_t PIN_SCL = D15;
 static I2C_HandleTypeDef hi2c;
 
 bool i2cBegin() {
@@ -109,7 +115,7 @@ static uint8_t bzCh = 1;
 static bool bzInv = false;
 static uint32_t bzUntil = 0;      // 0 — звучит, пока не выключат
 
-bool buzzerBegin(uint8_t pin) {
+bool buzzerBegin(uint32_t pin) {
   PinName pn = digitalPinToPinName(pin);
   bzTim = (TIM_TypeDef*)pinmap_peripheral(pn, PinMap_TIM);
   if (!bzTim) return false;
@@ -293,7 +299,6 @@ const int JW = (int)(JERK_WINDOW_S * SAMPLE_HZ + 0.5f);   // окно рывка
 float accHist[16];
 int   accIdx = 0;
 float jerk = 0;
-float lastAx = 0, lastAy = 0, lastAz = 1;
 
 void resetFilter() {
   roll = pitch = accF = jerk = 0;
@@ -309,7 +314,6 @@ void process(const Imu& m, float dt, Sample& s) {
   for (int i = 0; i < 3; i++) wRaw[i] = m.w[i] - gyroBias[i];
   mul(wRaw, w);
   for (int i = 0; i < 3; i++) a[i] /= gLocal;    // теперь в долях местного g
-  lastAx = a[0]; lastAy = a[1]; lastAz = a[2];
 
   // Углы по акселерометру (вектор «вверх» в осях ровера)
   float accRoll  = fm_atan2(a[1], a[2]) * DEG;
@@ -341,6 +345,7 @@ void process(const Imu& m, float dt, Sample& s) {
   s.pitch = pitch;
   s.acc = accF;
   s.jerk = jerk;
+  s.ax = a[0]; s.ay = a[1]; s.az = a[2];
 }
 
 // =====================================================================
@@ -430,7 +435,7 @@ void drawLcdResult() {
 //  Смена
 // =====================================================================
 uint32_t shiftStart = 0;
-bool telemetry = false;
+uint32_t endT = 0;   // длительность завершённой смены
 
 void newShift() {
   buzzOff();
@@ -439,29 +444,32 @@ void newShift() {
   digitalWrite(PIN_LED_R, LOW);
   lcd.line(0, "KALIBROVKA...");
   lcd.line(1, "rover rovno!");
-  Serial.print("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
+  serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
   bool ok = calibrate();
   resetFilter();
   box.reset();
-  Serial.print(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
+  rec.reset();
+  serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
   serialOut.fix(gLocal, 3);
-  Serial.print(" (в земных g)\r\n");
+  serialOut.str(" (в земных g)\r\n");
   box.printConfig();
-  Serial.print("Смена началась. Старт: ");
-  Serial.print(START_SCORE);
-  Serial.print(" баллов\r\n");
+  serialOut.str("Смена началась. Старт: ");
+  serialOut.num(START_SCORE);
+  serialOut.str(" баллов\r\n");
   shiftStart = millis();
 }
 
 void endShift() {
   if (box.ended()) return;
-  box.endShift(millis() - shiftStart);
+  endT = millis() - shiftStart;
+  box.endShift(endT);
+  box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
   drawLcdResult();
 }
 
 void help() {
-  Serial.print("Команды: e — завершить смену, n — новая смена, t — телеметрия вкл/выкл, h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись, h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
@@ -484,43 +492,44 @@ Button btnEnd{PIN_BTN_END}, btnNew{PIN_BTN_NEW};
 // =====================================================================
 void setup() {
   Serial.begin(115200);
+  Radio.begin(115200);
   pinMode(PIN_BTN_END, INPUT_PULLUP);
   pinMode(PIN_BTN_NEW, INPUT_PULLUP);
   pinMode(PIN_LED_G, OUTPUT);
   pinMode(PIN_LED_Y, OUTPUT);
   pinMode(PIN_LED_R, OUTPUT);
 
-  if (!i2cBegin()) Serial.print("ОШИБКА: не удалось запустить I2C\r\n");
-  if (!buzzerBegin(PIN_BUZZER)) Serial.print("(на пине зуммера нет таймера — работаем без звука)\r\n");
+  if (!i2cBegin()) serialOut.str("ОШИБКА: не удалось запустить I2C\r\n");
+  if (!buzzerBegin(PIN_BUZZER)) serialOut.str("(на пине зуммера нет таймера — работаем без звука)\r\n");
 
   box.begin(&serialOut);
   lcd.begin();
   lcd.line(0, "LUNNYI AVTOPILOT");
   lcd.line(1, "black box v1");
 
-  Serial.print("\r\n##### ЛУННЫЙ АВТОПИЛОТ — бортовой чёрный ящик #####\r\n");
+  serialOut.str("\r\n##### ЛУННЫЙ АВТОПИЛОТ — бортовой чёрный ящик #####\r\n");
   if (!mpuBegin()) {
-    Serial.print("ОШИБКА: MPU6050 не отвечает по адресу 0x68\r\n");
+    serialOut.str("ОШИБКА: MPU6050 не отвечает по адресу 0x68\r\n");
     lcd.line(0, "MPU6050 ERROR");
     digitalWrite(PIN_LED_R, HIGH);
     while (true) delay(100);
   }
-  if (!lcd.ok) Serial.print("(экран LCD 0x27 не найден — работаем без него)\r\n");
+  if (!lcd.ok) serialOut.str("(экран LCD 0x27 не найден — работаем без него)\r\n");
   help();
   newShift();
 }
 
 void loop() {
-  static uint32_t next = 0, lastLcd = 0, lastTel = 0, lastT = 0;
+  static uint32_t next = 0, lastLcd = 0, lastT = 0;
   uint32_t now = millis();
   buzzTick(now);
 
   // Команды из Serial
-  while (Serial.available()) {
-    char c = Serial.read();
+  while (Serial.available() || Radio.available()) {
+    char c = Serial.available() ? Serial.read() : Radio.read();
     if (c == 'e' || c == 'E') endShift();
     else if (c == 'n' || c == 'N') newShift();
-    else if (c == 't' || c == 'T') { telemetry = !telemetry; Serial.print(telemetry ? "Телеметрия ВКЛ\r\n" : "Телеметрия ВЫКЛ\r\n"); }
+    else if (c == 'd' || c == 'D') rec.dump(serialOut, box, box.ended() ? endT : millis() - shiftStart);
     else if (c == 'h' || c == 'H' || c == '?') help();
   }
   if (btnEnd.pressed(now)) endShift();
@@ -539,25 +548,9 @@ void loop() {
   s.t_ms = now - shiftStart;
   process(m, dt, s);
   box.update(s);
+  rec.add(s);
   indicate(box.alert(), now);
 
   if (now - lastLcd >= 250) { lastLcd = now; drawLcd(s); }
-
-  // Телеметрия для веб-интерфейса, 10 Гц:
-  // T,время_мс,крен°,тангаж°,ускорение_g,рывок_g/с,балл,уровень,ax,ay,az
-  if (telemetry && now - lastTel >= 100) {
-    lastTel = now;
-    Serial.print("T,");
-    Serial.print(s.t_ms); Serial.print(',');
-    serialOut.fix(s.roll, 1); Serial.print(',');
-    serialOut.fix(s.pitch, 1); Serial.print(',');
-    serialOut.fix(s.acc, 3); Serial.print(',');
-    serialOut.fix(s.jerk, 2); Serial.print(',');
-    Serial.print(box.score()); Serial.print(',');
-    Serial.print((int)box.alert()); Serial.print(',');
-    serialOut.fix(lastAx, 3); Serial.print(',');
-    serialOut.fix(lastAy, 3); Serial.print(',');
-    serialOut.fix(lastAz, 3);
-    Serial.print("\r\n");
-  }
 }
+

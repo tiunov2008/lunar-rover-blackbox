@@ -30,6 +30,7 @@ struct Sample {
   float pitch;     // тангаж, градусы (+ нос вверх)
   float acc;       // продольное ускорение без гравитации, доли g (+ разгон, − торможение)
   float jerk;      // рывок, g/с
+  float ax = 0, ay = 0, az = 1;  // вектор ускорения в осях ровера, доли g (для направления толчка)
 };
 
 // Запись журнала: один эпизод нарушения
@@ -40,6 +41,8 @@ struct Event {
   uint8_t  ch;       // канал
   uint8_t  sev;      // LV_LIGHT / LV_CRIT (худший за эпизод)
   uint16_t penalty;  // сколько снято баллов за эпизод
+  int16_t  scoreAfter; // балл после последнего штрафа эпизода
+  int8_t   vx, vy, vz; // вектор ускорения в момент пика, 0.01 g (направление толчка)
 };
 
 class BlackBox {
@@ -64,6 +67,10 @@ class BlackBox {
   static float pitchOverDeg();         // ... по тангажу
   static const char* channelName(uint8_t ch);
   void printConfig();                  // печать порогов при старте
+  void printConfigCsv(Out& o) const;   // пороги строками CFG/TH (для веба)
+  void printEventCsv(Out& o, int i) const;  // строка E,... (для веба)
+  void printSummaryCsv(Out& o) const;  // строка S,... (для веба)
+  int  channelCount(uint8_t ch) const;
 
  private:
   struct ChState {
@@ -74,6 +81,7 @@ class BlackBox {
     float    peak;
     uint16_t pen;          // штраф текущего эпизода
     uint8_t  sev;
+    float    vx, vy, vz;   // вектор в пике
   };
   // итоги по каналу (не теряются, даже если журнал переполнен)
   struct ChTotal {
@@ -84,7 +92,9 @@ class BlackBox {
   };
 
   float value(uint8_t ch, const Sample& s) const;
+  public:
   void  thresholds(uint8_t ch, float th[4]) const;
+  private:
   void  penalize(uint8_t ch, int pts, uint32_t t_ms, const char* why);
   void  openEpisode(uint8_t ch, uint8_t sev, float v, uint32_t t);
   void  closeEpisode(uint8_t ch, uint32_t t);

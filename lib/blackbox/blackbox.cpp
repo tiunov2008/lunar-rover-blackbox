@@ -127,7 +127,7 @@ void BlackBox::reset() {
   lost_ = 0;
   lastT_ = 0;
   for (int i = 0; i < CH_COUNT; i++) {
-    st_[i] = ChState{0, -1, 0, 0, 0, 0, 0};
+    st_[i] = ChState{0, -1, 0, 0, 0, 0, 0, 0, 0, 0};
     tot_[i] = ChTotal{0, 0, 0, 0, 0};
   }
 }
@@ -145,6 +145,7 @@ void BlackBox::penalize(uint8_t ch, int pts, uint32_t t, const char* why) {
   score_ -= pts;
   if (score_ < 0) score_ = 0;
   st_[ch].pen += pts;
+  if (st_[ch].ev >= 0) events_[st_[ch].ev].scoreAfter = (int16_t)score_;
   if (!out_) return;
   out_->str("[");  out_->time(t);  out_->str("] ");
   out_->str(channelName(ch));
@@ -160,6 +161,11 @@ void BlackBox::penalize(uint8_t ch, int pts, uint32_t t, const char* why) {
   out_->str("\r\n");
 }
 
+static int8_t c8(float v) {
+  long r = lroundf(v * 100);
+  return (int8_t)(r > 127 ? 127 : r < -127 ? -127 : r);
+}
+
 void BlackBox::openEpisode(uint8_t ch, uint8_t sev, float v, uint32_t t) {
   ChState& c = st_[ch];
   c.zoneStart = t;
@@ -169,7 +175,7 @@ void BlackBox::openEpisode(uint8_t ch, uint8_t sev, float v, uint32_t t) {
   c.sev = sev;
   if (nEvents_ < MAX_EVENTS) {
     c.ev = (int16_t)nEvents_;
-    events_[nEvents_++] = Event{t, 0, v, ch, sev, 0};
+    events_[nEvents_++] = Event{t, 0, v, ch, sev, 0, (int16_t)score_, c8(c.vx), c8(c.vy), c8(c.vz)};
   } else {
     c.ev = -1;
     lost_++;
@@ -234,6 +240,7 @@ void BlackBox::update(const Sample& s) {
     c.level = cur;
 
     if (cur >= LV_LIGHT) {
+      if (prev < LV_LIGHT || v > c.peak) { c.vx = s.ax; c.vy = s.ay; c.vz = s.az; }
       if (prev < LV_LIGHT) {
         openEpisode(ch, cur, v, s.t_ms);
       } else {
@@ -256,6 +263,7 @@ void BlackBox::update(const Sample& s) {
         Event& e = events_[c.ev];
         e.peak = c.peak; e.sev = c.sev; e.penalty = c.pen;
         e.dur_ms = s.t_ms - c.zoneStart;
+        e.vx = c8(c.vx); e.vy = c8(c.vy); e.vz = c8(c.vz);
       }
     } else if (prev >= LV_LIGHT) {
       closeEpisode(ch, s.t_ms);
@@ -357,4 +365,47 @@ void BlackBox::endShift(uint32_t t) {
   }
   o.str("============================================\r\n");
   o.str("Новая смена: кнопка «Новая смена» или команда n\r\n");
+}
+
+// ---------------------------------------------------------------------
+//  Машиночитаемые строки для веб-интерфейса (формат — в README)
+// ---------------------------------------------------------------------
+int BlackBox::channelCount(uint8_t ch) const {
+  return tot_[ch].light + tot_[ch].crit + (st_[ch].level >= LV_LIGHT ? 1 : 0);
+}
+
+void BlackBox::printConfigCsv(Out& o) const {
+  o.str("CFG,"); o.num(START_SCORE); o.str(",");
+  o.str(PLANET_NAME); o.str(","); o.fix(PLANET_G_MS2, 2); o.str(",");
+  o.fix(rollOverDeg(), 1); o.str(","); o.fix(pitchOverDeg(), 1); o.str(",");
+  o.num(GRADE_EXCELLENT_MIN); o.str(","); o.num(GRADE_OK_MIN); o.str("\r\n");
+  for (uint8_t ch = 0; ch < CH_COUNT; ch++) {
+    float th[4];
+    thresholds(ch, th);
+    o.str("TH,"); o.num(ch);
+    for (int L = 1; L <= 3; L++) { o.str(","); o.fix(th[L], 2); }
+    o.str("\r\n");
+  }
+}
+
+void BlackBox::printEventCsv(Out& o, int i) const {
+  const Event& e = events_[i];
+  o.str("E,"); o.num(i + 1);
+  o.str(","); o.num((long)e.t_ms);
+  o.str(","); o.num(e.ch);
+  o.str(","); o.num(e.sev);
+  o.str(","); o.num(e.penalty);
+  o.str(","); o.num(e.scoreAfter);
+  o.str(","); o.num((long)e.dur_ms);
+  o.str(","); o.fix(e.peak, 2);
+  o.str(","); o.fix(e.vx / 100.0f, 2);
+  o.str(","); o.fix(e.vy / 100.0f, 2);
+  o.str(","); o.fix(e.vz / 100.0f, 2);
+  o.str("\r\n");
+}
+
+void BlackBox::printSummaryCsv(Out& o) const {
+  o.str("S,"); o.num(score_); o.str(","); o.str(gradeAscii());
+  for (uint8_t ch = 0; ch < CH_COUNT; ch++) { o.str(","); o.num(channelCount(ch)); }
+  o.str(","); o.num(overturned_); o.str("\r\n");
 }
