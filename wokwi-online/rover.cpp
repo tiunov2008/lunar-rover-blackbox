@@ -414,7 +414,7 @@ void process(const Imu& m, float dt, Sample& s) {
   s.jerk = jerk;
   s.ax = a[0]; s.ay = a[1]; s.az = a[2];
   s.yaw = yaw;
-  s.dist_mm = 0;                 // одометрии пока нет
+  s.dist_mm = 0;                 // путь не считаем (одометрии на ровере нет), поле оставлено для формата выгрузки
   s.dir = direction(a, w, dt);
 }
 
