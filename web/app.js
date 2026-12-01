@@ -24,6 +24,8 @@ function shiftName(fileName, n) {
 }
 
 function addShift(text, fileName) {
+  const dup = fileName && state.shifts.find((s) => s.fileName === fileName && s.raw.length);
+  if (dup && dup.rawText === text) { openShift(dup); return true; }
   let shift;
   try {
     shift = parseDump(text);
@@ -33,6 +35,7 @@ function addShift(text, fileName) {
   }
   shift.name = shiftName(fileName, state.shifts.length + 1);
   shift.fileName = fileName || `shift_${state.shifts.length + 1}.csv`;
+  shift.rawText = text;
   state.shifts.push(shift);
   renderShiftList();
   openShift(shift);
@@ -136,14 +139,63 @@ function bindLoaders() {
 
 /* ---------- список смен и шапка ---------- */
 
+/* ---------- смены из папки shifts/ (tools/serve.py, позже ESP32) ---------- */
+
+const remote = { names: [], known: new Set(), first: true, timer: 0 };
+
+async function pollShifts() {
+  let list;
+  try {
+    const r = await fetch('shifts', { cache: 'no-store' });
+    if (!r.ok || !(r.headers.get('content-type') || '').includes('json')) return stopPolling();
+    list = await r.json();
+  } catch { return stopPolling(); }
+  const fresh = list.filter((x) => !remote.known.has(x.id));
+  fresh.forEach((x) => remote.known.add(x.id));
+  remote.names = list.map((x) => x.id);
+  if (remote.first) {
+    remote.first = false;
+    if (!state.cur && list.length) await loadRemote(list[0].id);
+  } else if (fresh.length) {
+    await loadRemote(fresh[0].id); // свежая выгрузка из Wokwi открывается сама
+  }
+  renderShiftList();
+  remote.timer = setTimeout(pollShifts, 2000);
+}
+
+function stopPolling() { clearTimeout(remote.timer); remote.timer = 0; }
+
+async function loadRemote(id) {
+  const have = state.shifts.find((s) => s.fileName === id);
+  if (have) { openShift(have); return; }
+  try {
+    const r = await fetch(`shift?id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    addShift(await r.text(), id);
+  } catch (e) {
+    showError(`Смена ${id} не загрузилась: ${e.message}`);
+  }
+}
+
 function renderShiftList() {
   const box = $('shiftList');
   box.innerHTML = '';
-  if (!state.shifts.length) {
+  const pending = remote.names.filter((n) => !state.shifts.some((s) => s.fileName === n));
+  for (const n of pending) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'shift-item';
+    b.innerHTML = '<span></span><span class="mono"></span>';
+    b.children[0].textContent = shiftName(n);
+    b.children[1].textContent = 'файл';
+    b.addEventListener('click', () => loadRemote(n));
+    box.appendChild(b);
+  }
+  if (!state.shifts.length && !pending.length) {
     box.innerHTML = '<span class="empty-note small" style="padding:0 12px">Пока ничего не открыто</span>';
     return;
   }
-  state.shifts.forEach((s) => {
+  [...state.shifts].reverse().forEach((s) => {
     const b = document.createElement('button');
     b.type = 'button';
     b.className = 'shift-item' + (s === state.cur ? ' is-on' : '');
@@ -791,3 +843,4 @@ bindPlayer();
 renderShiftList();
 requestAnimationFrame(loop);
 if (new URLSearchParams(location.search).has('demo')) loadDemo();
+pollShifts();

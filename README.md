@@ -46,8 +46,8 @@
    Скрипт показывает всё, что пишет ящик, и принимает команды `e`, `n`, `d` (+ Enter).
 3. Покатайте смену ползунками MPU6050 и нажмите **E**. Скрипт сам запросит выгрузку и сохранит
    её в `shifts/shift_….csv`.
-4. Во втором терминале: `python -m http.server 8000 -d web`, откройте `http://localhost:8000`
-   и перетащите файл из `shifts/` на страницу. Подробности в `web/README.md`.
+4. Во втором терминале: `python tools/serve.py`, откройте `http://localhost:8000`.
+   Каждая новая смена из `shifts/` сама появляется слева и открывается. Подробности в `web/README.md`.
 
 ## Схема
 
@@ -176,7 +176,8 @@ lib/blackbox/           штрафная логика, журнал, отчёт,
 src/main.cpp            датчик, фильтр, калибровка, светофор, зуммер, кнопки
 test/host_test.cpp      тест логики на ПК
 tools/wokwi_dump.py     мост Wokwi → файл смены для веба
-web/                    страница разбора смены (python -m http.server 8000 -d web)
+tools/serve.py          сервер страницы: web/ + смены из shifts/ (как API ESP32)
+web/                    страница разбора смены
 diagram.json            схема Wokwi
 wokwi.toml              настройки Wokwi для VS Code
 ```
