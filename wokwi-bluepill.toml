@@ -1,7 +1,0 @@
-# Wokwi для Blue Pill (запасной вариант). Чтобы запустить: переименуйте этот файл в wokwi.toml,
-# а diagram-bluepill.json — в diagram.json (старые сохраните), затем F1 → "Wokwi: Start Simulator".
-[wokwi]
-version = 1
-elf = "firmware/bluepill.elf"
-firmware = "firmware/bluepill.elf"
-rfc2217ServerPort = 4000
