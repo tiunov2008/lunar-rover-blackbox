@@ -36,6 +36,15 @@ jobs:
       - run: pip install platformio
       - name: Сборка прошивки для ESP32
         run: pio run -e esp32dev
+      - name: Единый бинарник ESP32 для прошивки без PlatformIO (загрузчик + разделы + приложение, адрес 0x0)
+        run: |
+          pip install -q esptool
+          B=.pio/build/esp32dev
+          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          echo "boot_app0: $APP0"
+          python -m esptool --chip esp32 merge_bin -o $B/esp32-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 $B/bootloader.bin 0x8000 $B/partitions.bin 0xe000 "$APP0" 0x10000 $B/firmware.bin
+          ls -la $B/esp32-full.bin
       - name: Папка для wokwi.com (файлы плоско) и проверка, что она собирается без флагов
         run: |
           python tools/make_online.py
@@ -57,6 +66,7 @@ jobs:
           mkdir -p firmware
           cp .pio/build/esp32dev/firmware.elf firmware/esp32.elf
           cp .pio/build/esp32dev/firmware.bin firmware/esp32.bin
+          cp .pio/build/esp32dev/esp32-full.bin firmware/esp32-full.bin
           git config user.name "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
           git add firmware wokwi-online
