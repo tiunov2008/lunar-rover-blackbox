@@ -47,6 +47,7 @@ CI пересобирает её при каждом изменении и пр�
 прошивка сама скопируется в `firmware/`, и Wokwi возьмёт её.
 
 Прошивка настоящей платы: ESP32 подключается кабелем USB, PlatformIO → **Upload** (env `esp32dev`, он по умолчанию).
+Без PlatformIO: единый файл `firmware/esp32-full.bin` пишется с адреса 0x0 через браузер (esptool-js) или одной командой esptool, см. [docs/flash_esp32.md](docs/flash_esp32.md).
 
 
 ## Полное демо на ноутбуке: Wokwi + веб
