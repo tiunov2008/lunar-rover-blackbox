@@ -736,13 +736,13 @@ const rover = (() => {
   shock.visible = false;
   body.add(shock);
 
-  // пороги крена: лучи из точки опоры за ровером, видны в виде спереди
+  // пороги крена: лучи из точки опоры перед ровером, видны в виде сзади
   const fan = new THREE.Group();
-  fan.position.z = -base * 0.9;
+  fan.position.z = base * 0.9;
   rig.add(fan);
   const needle = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 2.2, 0)]),
     new THREE.LineBasicMaterial({ color: C.ink }));
-  needle.position.z = -base * 0.9;
+  needle.position.z = base * 0.9;
   rig.add(needle);
 
   function setThresholds(shift) {
@@ -780,12 +780,12 @@ const rover = (() => {
 
   // виды: смещение камеры от ровера; спереди и сбоку крутятся вместе с курсом, сверху и свободно нет
   const views = {
-    front: { off: [0, 1.5, 7.2], follow: true },
+    back: { off: [0, 1.6, -7.2], follow: true }, // по умолчанию смотрим роверу в спину
     side: { off: [7.2, 1.5, 0], follow: true },
     top: { off: [0, 45, 0.01], follow: false },
     free: { off: [4.6, 3.2, 5.2], follow: false },
   };
-  let view = 'front';
+  let view = 'back';
   const tmp = new THREE.Vector3();
   function setView(v) {
     view = v;
@@ -797,10 +797,10 @@ const rover = (() => {
     controls.enableRotate = v === 'free';
     controls.enableZoom = true;
     scene.fog.far = v === 'top' ? 400 : 46; // сверху виден весь след
-    fan.visible = needle.visible = v === 'front'; // лучи порогов крена читаются только спереди
+    fan.visible = needle.visible = v === 'back'; // лучи порогов крена читаются только сзади
     controls.update();
   }
-  setView('front');
+  setView('back');
 
   function resize() {
     const w = host.clientWidth, h = host.clientHeight;
