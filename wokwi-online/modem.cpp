@@ -1,0 +1,263 @@
+// =====================================================================
+//  modem.cpp — Wi-Fi-часть чёрного ящика на ESP32 (DevKit V1)
+//
+//  1. Когда смена закрыта (кнопка, команда e или опрокидывание), main.cpp
+//     вызывает modemShiftEnded(): выгрузка самописца в формате v1
+//     (DUMP,BEGIN … DUMP,END, см. README «Выгрузка самописца») пишется во флеш
+//     (LittleFS) файлом /s/smena_NNN.csv. Хранятся последние MAX_SHIFTS смен,
+//     старые удаляются. Файлы переживают выключение питания.
+//  2. ESP32 поднимает свою точку Wi-Fi (без интернета) и отдаёт смены тем же
+//     API, что tools/serve.py на ноутбуке:
+//        GET /shifts         [{"id","name","size","mtime"}], новые сверху
+//        GET /shift?id=NAME  текст выгрузки (text/csv)
+//     плюс /status (состояние) и /cmd?c=e|n (закрыть смену / начать новую).
+//     На всех ответах Access-Control-Allow-Origin: * — страница открыта на
+//     ноутбуке (http://localhost:8000) и ходит к 192.168.4.1 кросс-доменно.
+//  Сама веб-страница живёт на ноутбуке (web/), ESP32 отдаёт только данные.
+//
+//  Часов у ESP32 нет, поэтому смены называются по номеру, а mtime в списке —
+//  это номер смены (растёт), а не время.
+// =====================================================================
+#ifdef ARDUINO_ARCH_ESP32
+
+#include <Arduino.h>
+#include <FS.h>
+#include <LittleFS.h>
+#include <WebServer.h>
+#include <WiFi.h>
+#include "blackbox.h"
+#include "recorder.h"
+
+// ---------- Настройки ----------
+// WIFI_ENABLE 0 (в config.h или build_flags) — ящик без Wi-Fi: смены всё равно
+// сохраняются во флеш, забирать их по USB (команда d или f — последняя из флеша).
+#ifndef WIFI_ENABLE
+#define WIFI_ENABLE 1
+#endif
+static const char* AP_SSID = "LunarRover";   // имя точки Wi-Fi
+static const char* AP_PASS = "moon2026";     // пароль (WPA2: не короче 8 символов)
+static const int MAX_SHIFTS = 10;            // сколько смен хранить во флеше
+
+static const char* DIR = "/s";
+static const char* TMP = "/dump.tmp";
+static const char* SEQ = "/seq.txt";         // номер последней сохранённой смены
+
+void boxCommand(char c);                     // из main.cpp: 'e' — закрыть смену, 'n' — новая
+
+static WebServer web(80);
+static bool fsOk = false;
+static String lastEvent = "смен ещё не было";
+
+// ---------- Файлы ----------
+static uint32_t readSeq() {
+  File f = LittleFS.open(SEQ, "r");
+  if (!f) return 0;
+  uint32_t v = (uint32_t)f.readString().toInt();
+  f.close();
+  return v;
+}
+
+static void writeSeq(uint32_t v) {
+  File f = LittleFS.open(SEQ, "w");
+  if (f) { f.print(v); f.close(); }
+}
+
+// "smena_007.csv" → 7; чужое имя → 0 (заодно защита от путей вида ../)
+static uint32_t shiftNo(const String& name) {
+  if (!name.startsWith("smena_") || !name.endsWith(".csv")) return 0;
+  String d = name.substring(6, name.length() - 4);
+  if (d.isEmpty() || d.length() > 6) return 0;
+  for (char c : d) if (c < '0' || c > '9') return 0;
+  return (uint32_t)d.toInt();
+}
+
+static String shiftFile(uint32_t no) {
+  char b[24];
+  snprintf(b, sizeof b, "smena_%03lu.csv", (unsigned long)no);
+  return String(b);
+}
+
+static String shiftPath(uint32_t no) { return String(DIR) + "/" + shiftFile(no); }
+
+// Номера сохранённых смен по возрастанию
+static int listShifts(uint32_t* nos, int cap) {
+  int n = 0;
+  File dir = LittleFS.open(DIR);
+  if (!dir) return 0;
+  for (File f = dir.openNextFile(); f; f = dir.openNextFile()) {
+    uint32_t no = shiftNo(String(f.name()));
+    f.close();
+    if (no && n < cap) nos[n++] = no;
+  }
+  dir.close();
+  for (int i = 1; i < n; i++)                // вставками: файлов не больше десятка
+    for (int j = i; j > 0 && nos[j - 1] > nos[j]; j--) { uint32_t t = nos[j]; nos[j] = nos[j - 1]; nos[j - 1] = t; }
+  return n;
+}
+
+static void pruneShifts() {
+  uint32_t nos[64];
+  int n = listShifts(nos, 64);
+  for (int i = 0; i + MAX_SHIFTS < n; i++) LittleFS.remove(shiftPath(nos[i]));
+}
+
+// Out, который пишет выгрузку в файл
+struct FileOut : Out {
+  File f;
+  size_t bytes = 0;
+  void str(const char* s) override {
+    size_t n = strlen(s);
+    bytes += f.write((const uint8_t*)s, n);
+  }
+};
+
+// ---------- Вызывается из main.cpp, когда смена закрыта ----------
+void modemShiftEnded(const BlackBox& box, const Recorder& rec, uint32_t endT_ms) {
+  if (!fsOk) { lastEvent = "флеш недоступен, смена не сохранена"; return; }
+  uint32_t t0 = millis();
+  FileOut out;
+  out.f = LittleFS.open(TMP, "w");
+  if (!out.f) { lastEvent = "не открыть файл во флеше"; Serial.println("[wifi] " + lastEvent); return; }
+  rec.dump(out, box, endT_ms);
+  out.f.close();
+
+  uint32_t no = readSeq() + 1;
+  if (!LittleFS.rename(TMP, shiftPath(no))) {
+    LittleFS.remove(TMP);
+    lastEvent = "не удалось сохранить смену (мало места?)";
+    Serial.println("[wifi] " + lastEvent);
+    return;
+  }
+  writeSeq(no);
+  pruneShifts();
+  lastEvent = "сохранена " + shiftFile(no) + " (" + String(out.bytes / 1024) + " КБ)";
+  Serial.printf("[wifi] %s во флеш за %lu мс\r\n", lastEvent.c_str(), (unsigned long)(millis() - t0));
+}
+
+// ---------- Веб-API ----------
+static void cors() {
+  web.sendHeader("Access-Control-Allow-Origin", "*");
+  web.sendHeader("Cache-Control", "no-store");
+}
+
+static void sendJson(int code, const String& j) {
+  cors();
+  web.send(code, "application/json; charset=utf-8", j);
+}
+
+static String jsonEsc(const String& s) {
+  String o;
+  for (char c : s) { if (c == '"' || c == '\\') o += '\\'; o += c; }
+  return o;
+}
+
+static void handleShifts() {
+  uint32_t nos[64];
+  int n = listShifts(nos, 64);
+  String j = "[";
+  for (int i = n - 1; i >= 0; i--) {         // новые сверху
+    String name = shiftFile(nos[i]);
+    File f = LittleFS.open(shiftPath(nos[i]), "r");
+    size_t size = f ? f.size() : 0;
+    if (f) f.close();
+    if (j.length() > 1) j += ',';
+    j += "{\"id\":\"" + name + "\",\"name\":\"" + name + "\",\"size\":" + String(size) +
+         ",\"mtime\":" + String(nos[i]) + "}";
+  }
+  sendJson(200, j + "]");
+}
+
+static void handleShift() {
+  uint32_t no = shiftNo(web.arg("id"));
+  File f = no ? LittleFS.open(shiftPath(no), "r") : File();
+  if (!f) { sendJson(404, "{\"error\":\"нет такой смены\"}"); return; }
+  cors();
+  web.streamFile(f, "text/csv; charset=utf-8");
+  f.close();
+}
+
+static void handleStatus() {
+  uint32_t nos[64];
+  int n = listShifts(nos, 64);
+  sendJson(200, "{\"uptime_s\":" + String(millis() / 1000) +
+                ",\"shifts\":" + String(n) +
+                ",\"flash_used\":" + String(fsOk ? LittleFS.usedBytes() : 0) +
+                ",\"flash_total\":" + String(fsOk ? LittleFS.totalBytes() : 0) +
+                ",\"last\":\"" + jsonEsc(lastEvent) + "\"}");
+}
+
+// /cmd?c=e — закрыть смену, /cmd?c=n — новая смена (калибровка 1 с: ровер должен стоять)
+static void handleCmd() {
+  String c = web.arg("c");
+  if (c != "e" && c != "n") { sendJson(400, "{\"error\":\"c=e или c=n\"}"); return; }
+  sendJson(200, "{\"ok\":true}");            // ответ до команды: новая смена занимает ~1 с
+  boxCommand(c[0]);
+}
+
+// Корень: короткая страница, чтобы с телефона проверить модем и скачать CSV
+static void handleRoot() {
+  uint32_t nos[64];
+  int n = listShifts(nos, 64);
+  String h = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+             "<title>Лунный ровер</title>"
+             "<style>body{font:16px system-ui;background:#18191b;color:#eee;margin:16px}"
+             "a{color:#ff4a1f}li{margin:8px 0}</style>"
+             "<h2>Чёрный ящик ровера</h2><p>" + lastEvent + "</p><p>Смены во флеше:</p><ul>";
+  for (int i = n - 1; i >= 0; i--) {
+    String name = shiftFile(nos[i]);
+    h += "<li><a href='/shift?id=" + name + "' download='" + name + "'>" + name + "</a></li>";
+  }
+  if (!n) h += "<li>пока нет</li>";
+  h += "</ul><p>Разбор смены — веб-страница на ноутбуке, источник «ESP32 по Wi-Fi».</p>";
+  web.send(200, "text/html; charset=utf-8", h);
+}
+
+// Последняя сохранённая смена из флеша — в USB (например, после перезагрузки,
+// когда в ОЗУ записи уже нет). false — во флеше пусто.
+bool modemDumpSaved(Print& p) {
+  uint32_t nos[64];
+  int n = fsOk ? listShifts(nos, 64) : 0;
+  if (!n) return false;
+  File f = LittleFS.open(shiftPath(nos[n - 1]), "r");
+  if (!f) return false;
+  uint8_t b[512];
+  while (size_t k = f.read(b, sizeof b)) p.write(b, k);
+  f.close();
+  return true;
+}
+
+// ---------- Вызывается из main.cpp ----------
+void modemSetup() {
+  fsOk = LittleFS.begin(true);               // true: отформатировать при первом запуске
+  if (fsOk) {
+    LittleFS.mkdir(DIR);
+    LittleFS.remove(TMP);                    // хвост от выключения посреди записи
+  } else {
+    Serial.println("[wifi] LittleFS не запустилась — смены сохраняться не будут");
+  }
+#if WIFI_ENABLE
+
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(AP_SSID, AP_PASS);
+  Serial.printf("[wifi] точка \"%s\" (пароль %s), адрес http://%s\r\n", AP_SSID, AP_PASS,
+                WiFi.softAPIP().toString().c_str());
+
+  web.on("/", handleRoot);
+  web.on("/shifts", handleShifts);
+  web.on("/shift", handleShift);
+  web.on("/status", handleStatus);
+  web.on("/cmd", handleCmd);
+  web.onNotFound([] { sendJson(404, "{\"error\":\"нет такого адреса\"}"); });
+  web.begin();
+#else
+  Serial.println("[wifi] Wi-Fi выключен (WIFI_ENABLE 0): смены во флеше, забирать по USB");
+#endif
+}
+
+void modemLoop() {
+#if WIFI_ENABLE
+  web.handleClient();                        // без клиентов — микросекунды
+#endif
+}
+
+#endif  // ARDUINO_ARCH_ESP32

@@ -28,13 +28,17 @@ void Recorder::flush() {
 
 void Recorder::add(const Sample& s) {
   const uint32_t period = 1000 / REC_HZ;
-  Rec r{clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10)};
+  float cm = s.dist_mm / 10.0f;
+  Rec r{clamp8(s.roll), clamp8(s.pitch), clamp16(s.acc * 100), clamp16(s.jerk * 10),
+        clamp16(s.yaw), (uint16_t)(cm < 0 ? 0 : cm > 65535 ? 65535 : cm)};
   if (!has_) { pend_ = r; has_ = true; }
   else {                                         // копим пик по модулю за окно
     keepPeak(pend_.roll, r.roll);
     keepPeak(pend_.pitch, r.pitch);
     keepPeak(pend_.acc, r.acc);
     keepPeak(pend_.jerk, r.jerk);
+    pend_.yaw = r.yaw;            // курс и путь — последнее значение окна, а не пик
+    pend_.dist_cm = r.dist_cm;
   }
   if (!started_) { started_ = true; lastT_ = s.t_ms; flush(); return; }
   if (s.t_ms - lastT_ >= period) { lastT_ += period; flush(); }   // ровная сетка времени
@@ -62,7 +66,9 @@ void Recorder::dump(Out& o, const BlackBox& box, uint32_t now_ms) const {
     o.num(r.roll);  o.str(",");
     o.num(r.pitch); o.str(",");
     o.fix(r.acc / 100.0f, 2); o.str(",");
-    o.fix(r.jerk / 10.0f, 1); o.str("\r\n");
+    o.fix(r.jerk / 10.0f, 1); o.str(",");
+    o.num(r.yaw); o.str(",");
+    o.num((long)r.dist_cm * 10); o.str("\r\n");
   }
   for (int i = 0; i < box.eventCount(); i++) box.printEventCsv(o, i);
   box.printSummaryCsv(o);

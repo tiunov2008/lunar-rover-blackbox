@@ -160,13 +160,15 @@ int main() {
     for (uint32_t t = 0; t < 1000; t += 20) {
       bool spike = (t == 540);
       Sample s{t, 1, 0, spike ? -1.8f : 0.0f, spike ? 9.5f : 0.1f};
+      s.yaw = t * 0.09f;          // поворот 90°/с
+      s.dist_mm = t * 0.4f;       // 0.4 м/с
       rec.add(s);
     }
     o3.buf.clear();
     b3.endShift(1000);
     o3.buf.clear();
     rec.dump(o3, b3, 1000);
-    CHECK(o3.buf.find("D,600,1,0,-1.80,9.5") != std::string::npos);
+    CHECK(o3.buf.find("D,600,1,0,-1.80,9.5,54,240\r\n") != std::string::npos);
     CHECK(rec.total() == 10);
   }
 

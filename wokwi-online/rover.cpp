@@ -288,6 +288,7 @@ bool calibrate() {
 // =====================================================================
 const float DEG = 57.29578f;
 float roll = 0, pitch = 0;        // градусы
+float yaw = 0;                    // курс, градусы, без заворачивания
 float accF = 0;                   // сглаженное продольное ускорение, доли g
 const int JW = (int)(JERK_WINDOW_S * SAMPLE_HZ + 0.5f);   // окно рывка, отсчётов
 float accHist[16];
@@ -302,7 +303,7 @@ float wrap180(float a) {
 }
 
 void resetFilter() {
-  roll = pitch = accF = jerk = 0;
+  roll = pitch = yaw = accF = jerk = 0;
   for (float& v : accHist) v = 0;
   accIdx = 0;
 }
@@ -327,6 +328,10 @@ void process(const Imu& m, float dt, Sample& s) {
   float trust = 1.0f - fabsf(norm - 1.0f) / TILT_GATE_G;
   if (trust < 0) trust = 0;
   float k = dt / (TILT_FILTER_TAU_S + dt) * trust;
+  // Курс (для проигрывания маршрута в вебе): скорость поворота вокруг вертикали мира
+  // из угловых скоростей в осях ровера (кинематика углов Эйлера), без заворачивания
+  float cr = cosf(roll / DEG), sr = sinf(roll / DEG), cp = cosf(pitch / DEG);
+  if (cp > 0.1f) yaw += (w[1] * sr + w[2] * cr) / cp * dt;
   roll  += w[0] * dt;            // вращение вокруг X
   pitch += -w[1] * dt;           // вращение вокруг Y (+ опускает нос)
   roll  += k * wrap180(accRoll - roll);
@@ -353,6 +358,8 @@ void process(const Imu& m, float dt, Sample& s) {
   s.acc = accF;
   s.jerk = jerk;
   s.ax = a[0]; s.ay = a[1]; s.az = a[2];
+  s.yaw = yaw;
+  s.dist_mm = 0;                 // одометрии пока нет
 }
 
 // =====================================================================
