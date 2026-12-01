@@ -56,7 +56,7 @@ jobs:
       - name: Кэш сборки (объектные файлы)
         uses: actions/cache@v4
         with:
-          path: .pio   # .pio/build — основная, .pio/online — wokwi-online, .pio/zip — архив
+          path: .pio   # .pio/build — основная, .pio/online — wokwi-online
           key: pio-build-v1-${{ hashFiles('platformio.ini') }}-${{ github.sha }}
           restore-keys: pio-build-v1-${{ hashFiles('platformio.ini') }}-
 
@@ -91,12 +91,6 @@ jobs:
           python tools/make_online.py
           pio ci wokwi-online --board esp32dev --build-dir "$GITHUB_WORKSPACE/.pio/online" --keep-build-dir
 
-      - name: Архив только с кодом ESP32 для PlatformIO — проверка, что собирается из распакованного вида
-        run: |
-          python tools/make_esp32_zip.py
-          cd dist && rm -rf check && mkdir check && cd check && unzip -q ../lunar-rover-esp32.zip
-          PLATFORMIO_BUILD_DIR="$GITHUB_WORKSPACE/.pio/zip" pio run -d lunar-rover-esp32
-
       # ELF без отладочной информации: символы для Wokwi остаются, а файл в репозитории
       # с ~14 МБ становится ~1–2 МБ, и история не раздувается с каждым коммитом CI.
       - name: Прошивка для Wokwi (firmware/), ELF без отладочной информации
@@ -120,7 +114,6 @@ jobs:
             .pio/build/esp32dev/firmware.elf
             firmware/esp32.bin
             firmware/esp32-full.bin
-            dist/lunar-rover-esp32.zip
 
       - name: Готовая прошивка в репозиторий (firmware/esp32.bin) — git pull и сразу Wokwi
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
