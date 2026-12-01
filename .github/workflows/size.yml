@@ -1,0 +1,22 @@
+name: size-probe
+on:
+  push:
+    branches: [size-probe]
+jobs:
+  size:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install platformio
+      - run: pio run -e sizeprobe
+      - name: sizes
+        run: |
+          T=~/.platformio/packages/toolchain-gccarmnoneeabi/bin
+          E=.pio/build/sizeprobe/firmware.elf
+          $T/arm-none-eabi-size -A $E | head -20
+          $T/arm-none-eabi-nm --size-sort -S -C $E | tail -70
+          echo ---- rodata strings by object
+          for o in $(find .pio/build/sizeprobe/src .pio/build/sizeprobe/lib* -name '*.o'); do echo "$o"; $T/arm-none-eabi-size $o | tail -1; done
+      - run: pio run -e c031_lto || true
