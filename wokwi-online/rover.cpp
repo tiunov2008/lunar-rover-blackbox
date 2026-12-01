@@ -42,7 +42,7 @@ struct SerialOut : Out {
 } serialOut;
 
 BlackBox box;
-Pipeline pipe;     // датчик → крен, тангаж, ускорение, рывок (lib/blackbox/pipeline.cpp)
+Pipeline proc;     // датчик → крен, тангаж, ускорение, рывок (lib/blackbox/pipeline.cpp)
 
 // ---------- Модем (Wi-Fi, хранение смен) — реализуется в src/modem.cpp ----------
 // Здесь пустые «слабые» версии: без modem.cpp прошивка собирается и работает как раньше.
@@ -148,10 +148,10 @@ bool mpuRead(int16_t raw[6]) {
 //  Заодно |g0| — местное g (на Луне датчик покажет ≈0.165 земного):
 //  все ускорения делятся на него, поэтому пороги в долях g универсальны.
 // =====================================================================
-// калибровка смены живёт в pipe.cal (её же пишет заголовок сырой записи)
-float (&R)[3][3] = pipe.cal.R;
-float& gLocal = pipe.cal.gLocal;
-float (&gyroBias)[3] = pipe.cal.gyroBias;
+// калибровка смены живёт в proc.cal (её же пишет заголовок сырой записи)
+float (&R)[3][3] = proc.cal.R;
+float& gLocal = proc.cal.gLocal;
+float (&gyroBias)[3] = proc.cal.gyroBias;
 
 // Мелодия на время калибровки (≈1 с): играет без задержек, по тикам из цикла калибровки
 struct Note { uint16_t f, ms; };   // f = 0 — пауза
@@ -360,7 +360,7 @@ void newShift() {
   driveStop();                      // калибровка: ровер должен стоять
   serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
   bool ok = calibrate();
-  pipe.reset();
+  proc.reset();
   box.reset();
   serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
   serialOut.fix(gLocal, 3);
@@ -495,7 +495,7 @@ void loop() {
   Sample s;
   s.t_ms = now - shiftStart;
   int8_t hint = driveHint();
-  pipe.step(raw, dt, hint, s);
+  proc.step(raw, dt, hint, s);
   box.update(s);
   // сырая запись: ровно то, из чего ноутбук пересчитает этот отсчёт (tools/replay)
   RawRec rr;
