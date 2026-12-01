@@ -18,7 +18,7 @@
 //                    (PA2 → ESP32 GPIO16 RX2, PA3 ← ESP32 GPIO17 TX2, общий GND)
 //
 //  Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения),
-//           h — помощь. С радиомодема — с префиксом: #e, #n, #d
+//           l — живой поток для страницы вкл/выкл, h — помощь. С радиомодема — с префиксом: #e, #n, #d
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -81,6 +81,7 @@ __attribute__((weak)) void modemSetup() {}
 __attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
 __attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
 __attribute__((weak)) bool modemDumpSaved(Print&) { return false; }   // последняя смена из флеша
+__attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -234,17 +235,40 @@ void mul(const float v[3], float out[3]) {
     out[i] = R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2];
 }
 
+// Мелодия на время калибровки (≈1 с): играет без задержек, по тикам из цикла калибровки
+struct Note { uint16_t f, ms; };   // f = 0 — пауза
+const Note CALIB_MELODY[] = {{523, 110}, {659, 110}, {784, 110}, {1047, 220}, {0, 90}, {784, 110}, {1047, 260}};
+const int CALIB_MELODY_N = sizeof(CALIB_MELODY) / sizeof(CALIB_MELODY[0]);
+int      melIdx = -1;             // −1 — не играет
+uint32_t melNext = 0;
+
+void melodyStart() { melIdx = 0; melNext = 0; }
+void melodyStop()  { melIdx = -1; buzzOff(); }
+void melodyTick(uint32_t now) {
+  if (melIdx < 0 || (int32_t)(now - melNext) < 0) return;
+  if (melIdx >= CALIB_MELODY_N) { melodyStop(); return; }
+  const Note& n = CALIB_MELODY[melIdx++];
+  if (n.f) buzz(n.f, n.ms - 15); else buzzOff();   // 15 мс тишины между нотами — звучит раздельно
+  melNext = now + n.ms;
+}
+
 bool calibrate() {
   float sa[3] = {0, 0, 0}, sw[3] = {0, 0, 0};
   int n = 0;
+  melodyStart();
   for (int k = 0; k < CALIB_SAMPLES; k++) {
+    uint32_t t0 = millis();
+    melodyTick(t0);
+    buzzTick(t0);
     Imu m;
     if (mpuRead(m)) {
       for (int i = 0; i < 3; i++) { sa[i] += m.a[i]; sw[i] += m.w[i]; }
       n++;
     }
-    delay(1000 / SAMPLE_HZ);
+    while (millis() - t0 < 1000 / SAMPLE_HZ) { melodyTick(millis()); buzzTick(millis()); delay(1); }
   }
+  // доигрываем хвост мелодии (замеры уже сделаны)
+  while (melIdx >= 0) { uint32_t t = millis(); melodyTick(t); buzzTick(t); delay(1); }
   if (n == 0) { serialOut.str("ОШИБКА: при калибровке MPU6050 не прочитан ни разу\r\n"); return false; }
   float g0[3];
   for (int i = 0; i < 3; i++) { g0[i] = sa[i] / n; gyroBias[i] = sw[i] / n; }
@@ -450,6 +474,67 @@ uint32_t endT = 0;   // длительность завершённой смен
 
 uint32_t lastSampleT = 0;   // время прошлого отсчёта датчика (0 — смена только началась)
 
+// =====================================================================
+//  Живой поток в Serial (команда l): страница показывает смену по ходу, без завершения.
+//  Строки те же, что в выгрузке, плюс заголовок L раз в секунду:
+//    L,<сессия>,<смена закрыта 0/1>,<балл>,<время смены, мс>
+//    CFG, TH         — при включении и в начале каждой смены
+//    D,...           — 10 раз в секунду (крен и тангаж с десятыми)
+//    E,...           — новое нарушение или изменение штрафа/тяжести; тот же номер может прийти повторно
+//    S,...           — смена закрыта (печатается всегда)
+// =====================================================================
+bool     liveOn = false;
+uint16_t liveSession = 0;         // номер смены с момента включения платы
+uint32_t liveNextD = 0, liveNextL = 0;
+int      liveSent = 0;            // сколько событий журнала уже отправлено
+uint16_t liveSentPen[BlackBox::MAX_EVENTS];
+uint8_t  liveSentSev[BlackBox::MAX_EVENTS];
+uint32_t liveSentDur[BlackBox::MAX_EVENTS];
+
+void liveHeader(uint32_t t) {
+  serialOut.str("L,"); serialOut.num(liveSession);
+  serialOut.str(","); serialOut.num(box.ended());
+  serialOut.str(","); serialOut.num(box.score());
+  serialOut.str(","); serialOut.num((long)t); serialOut.str("\r\n");
+}
+
+void liveStart() {                // начало потока или новой смены
+  liveSent = 0; liveNextD = 0; liveNextL = 0;
+  liveHeader(box.ended() ? endT : 0);
+  box.printConfigCsv(serialOut);
+}
+
+// durToo: заодно отправить события, у которых выросла длительность (раз в секунду и в конце)
+void liveEvents(bool durToo) {
+  for (int i = 0; i < box.eventCount(); i++) {
+    const Event& e = box.event(i);
+    bool fresh = i >= liveSent;
+    if (fresh || e.penalty != liveSentPen[i] || e.sev != liveSentSev[i] || (durToo && e.dur_ms != liveSentDur[i])) {
+      box.printEventCsv(serialOut, i);
+      liveSentPen[i] = e.penalty; liveSentSev[i] = e.sev; liveSentDur[i] = e.dur_ms;
+    }
+  }
+  liveSent = box.eventCount();
+}
+
+void liveSample(const Sample& s) {
+  if (!liveOn) return;
+  if (s.t_ms >= liveNextD) {
+    liveNextD = s.t_ms - s.t_ms % (1000 / REC_HZ) + 1000 / REC_HZ;
+    serialOut.str("D,"); serialOut.num((long)s.t_ms);
+    serialOut.str(","); serialOut.fix(s.roll, 1);
+    serialOut.str(","); serialOut.fix(s.pitch, 1);
+    serialOut.str(","); serialOut.fix(s.acc, 2);
+    serialOut.str(","); serialOut.fix(s.jerk, 1);
+    serialOut.str(","); serialOut.num(lroundf(s.yaw));
+    serialOut.str(","); serialOut.num(lroundf(s.dist_mm));
+    serialOut.str(","); serialOut.num(s.dir); serialOut.str("\r\n");
+  }
+  bool sec = s.t_ms >= liveNextL;
+  liveEvents(sec);
+  if (sec) { liveNextL = s.t_ms + 1000; liveHeader(s.t_ms); }
+}
+
 void newShift() {
   buzzOff();
   digitalWrite(PIN_LED_G, LOW);
@@ -469,12 +554,15 @@ void newShift() {
   serialOut.str(" баллов\r\n");
   shiftStart = millis();
   lastSampleT = 0;
+  liveSession++;
+  if (liveOn) liveStart();
 }
 
 void endShift() {
   if (box.ended()) return;
   endT = millis() - shiftStart;
   box.endShift(endT);
+  if (liveOn) { liveEvents(true); liveHeader(endT); }
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
   modemShiftEnded(box, rec, endT);  // ESP32: сохранить смену во флеш для веб-страницы
@@ -494,13 +582,20 @@ void command(char c) {
     // последняя сохранённая смена из флеша (ESP32) — после перезагрузки, когда в ОЗУ записи уже нет
     if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
   }
+  else if (c == 'l' || c == 'L') {
+    liveOn = !liveOn;
+    if (liveOn) {
+      liveStart();
+      if (box.ended()) box.printSummaryCsv(serialOut);   // смена уже закрыта — сразу итог
+    } else serialOut.str("Живой поток выключен\r\n");
+  }
   else if (c == 'h' || c == 'H' || c == '?') help();
 }
 
 void boxCommand(char c) { command(c); }
 
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), l — живой поток вкл/выкл, h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
@@ -589,6 +684,8 @@ void loop() {
   process(m, dt, s);
   box.update(s);
   rec.add(s);
+  modemSample(box, s);              // ESP32: живой режим по Wi-Fi (src/modem.cpp)
+  liveSample(s);                    // живой поток в Serial (команда l)
   if (box.overturned()) {           // ровер опрокинулся — смена окончена, сразу отчёт
     endShift();
     return;
