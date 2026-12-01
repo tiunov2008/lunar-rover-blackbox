@@ -1,0 +1,166 @@
+// Разбор выгрузки самописца (формат v1, см. README «Выгрузка самописца»).
+// Принимает любой текст: файл из tools/wokwi_dump.py, лог Serial Monitor целиком
+// или ответ платы. Берётся последний полный блок DUMP,BEGIN … DUMP,END.
+
+export const CHANNELS = [
+  { id: 0, key: 'roll',  name: 'Крен',        event: 'Опасный крен',       unit: '°',   digits: 1 },
+  { id: 1, key: 'pitch', name: 'Тангаж',      event: 'Опасный тангаж',     unit: '°',   digits: 1 },
+  { id: 2, key: 'acc',   name: 'Разгон',      event: 'Резкий разгон',      unit: 'g',   digits: 2 },
+  { id: 3, key: 'brake', name: 'Торможение',  event: 'Резкое торможение',  unit: 'g',   digits: 2 },
+  { id: 4, key: 'jerk',  name: 'Рывок',       event: 'Рывок педалью',      unit: 'g/с', digits: 1 },
+];
+
+export const GRADES = {
+  OTLICHNO: 'Отлично',
+  'UDOVL.': 'Удовлетворительно',
+  UDOVL: 'Удовлетворительно',
+  OTSTRANEN: 'Отстранён от управления',
+};
+
+export const SEVERITY = { 2: 'лёгкое', 3: 'критичное' };
+
+export class DumpError extends Error {}
+
+const num = (s) => {
+  const v = Number(s);
+  return Number.isFinite(v) ? v : NaN;
+};
+
+export function parseDump(text) {
+  const lines = String(text).replace(/\r/g, '').split('\n').map((l) => l.trim());
+  let end = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (lines[i] === 'DUMP,END') { end = i; break; }
+  if (end < 0) throw new DumpError('Не найдена строка DUMP,END. Нужна полная выгрузка: команда d после завершения смены.');
+  let begin = -1;
+  for (let i = end; i >= 0; i--) if (lines[i].startsWith('DUMP,BEGIN')) { begin = i; break; }
+  if (begin < 0) throw new DumpError('Не найдена строка DUMP,BEGIN перед DUMP,END.');
+
+  const version = num(lines[begin].split(',')[2] || '1');
+  if (version !== 1) throw new DumpError(`Версия формата ${version} не поддерживается, нужна 1.`);
+
+  const shift = {
+    version,
+    cfg: null,
+    th: [],
+    hz: 10, nSamples: 0, tFirst: 0, tEnd: 0, ended: false,
+    empty: false,
+    t: [], roll: [], pitch: [], acc: [], jerk: [],
+    events: [],
+    summary: null,
+    warnings: [],
+  };
+
+  for (let i = begin + 1; i < end; i++) {
+    const line = lines[i];
+    if (!line) continue;
+    const f = line.split(',');
+    switch (f[0]) {
+      case 'CFG':
+        shift.cfg = {
+          startScore: num(f[1]), planet: f[2], g: num(f[3]),
+          rolloverRoll: num(f[4]), rolloverPitch: num(f[5]),
+          excellentMin: num(f[6]), okMin: num(f[7]),
+        };
+        break;
+      case 'TH':
+        shift.th[num(f[1])] = { warn: num(f[2]), light: num(f[3]), crit: num(f[4]) };
+        break;
+      case 'H':
+        shift.hz = num(f[1]); shift.nSamples = num(f[2]);
+        shift.tFirst = num(f[3]); shift.tEnd = num(f[4]); shift.ended = f[5] === '1';
+        break;
+      case 'DUMP':
+        if (f[1] === 'EMPTY') shift.empty = true;
+        break;
+      case 'D': {
+        const t = num(f[1]);
+        if (!Number.isFinite(t)) { shift.warnings.push(`Строка ${i + 1}: не прочитано время`); break; }
+        shift.t.push(t); shift.roll.push(num(f[2])); shift.pitch.push(num(f[3]));
+        shift.acc.push(num(f[4])); shift.jerk.push(num(f[5]));
+        break;
+      }
+      case 'E':
+        shift.events.push({
+          n: num(f[1]), t: num(f[2]), ch: num(f[3]), sev: num(f[4]),
+          penalty: num(f[5]), scoreAfter: num(f[6]), dur: num(f[7]), peak: num(f[8]),
+          ax: num(f[9]), ay: num(f[10]), az: num(f[11]),
+        });
+        break;
+      case 'S':
+        shift.summary = {
+          score: num(f[1]), gradeCode: f[2], grade: GRADES[f[2]] || f[2],
+          counts: [3, 4, 5, 6, 7].map((k) => num(f[k])),
+          overturned: f[8] === '1',
+        };
+        break;
+      default:
+        shift.warnings.push(`Строка ${i + 1}: неизвестная метка «${f[0]}»`);
+    }
+  }
+
+  if (!shift.cfg) throw new DumpError('В выгрузке нет строки CFG с настройками смены.');
+  if (shift.th.length < 5) shift.warnings.push('Не все пороги TH на месте.');
+  if (shift.empty || shift.t.length === 0) shift.empty = true;
+  if (shift.nSamples && shift.t.length !== shift.nSamples) {
+    shift.warnings.push(`Заголовок обещает ${shift.nSamples} отсчётов, пришло ${shift.t.length}.`);
+  }
+  if (!shift.tEnd && shift.t.length) shift.tEnd = shift.t[shift.t.length - 1];
+  shift.tStart = shift.t.length ? shift.t[0] : shift.tFirst;
+  shift.events.sort((a, b) => a.t - b.t);
+
+  // Балл по времени: в отсчёты он не пишется, восстанавливаем по «балл после» из E.
+  // Штраф копится, пока идёт эпизод, поэтому ступенька ставится на конец эпизода.
+  const steps = [{ t: shift.tStart, score: shift.cfg.startScore }];
+  for (const e of [...shift.events].sort((a, b) => (a.t + a.dur) - (b.t + b.dur))) {
+    steps.push({ t: e.t + e.dur, score: e.scoreAfter });
+  }
+  shift.scoreSteps = steps;
+  shift.raw = lines.slice(begin, end + 1).join('\r\n') + '\r\n';
+  return shift;
+}
+
+export function scoreAt(shift, t) {
+  let s = shift.scoreSteps[0].score;
+  for (const st of shift.scoreSteps) { if (st.t <= t) s = st.score; else break; }
+  return s;
+}
+
+// индекс последнего отсчёта с временем <= t
+export function indexAt(shift, t) {
+  const a = shift.t;
+  let lo = 0, hi = a.length - 1;
+  if (hi < 0) return -1;
+  if (t <= a[0]) return 0;
+  if (t >= a[hi]) return hi;
+  while (hi - lo > 1) {
+    const mid = (lo + hi) >> 1;
+    if (a[mid] <= t) lo = mid; else hi = mid;
+  }
+  return lo;
+}
+
+// значение канала в момент t с линейной интерполяцией
+export function valueAt(shift, key, t) {
+  const i = indexAt(shift, t);
+  if (i < 0) return NaN;
+  const a = shift.t, v = shift[key];
+  if (i >= a.length - 1 || a[i + 1] === a[i]) return v[i];
+  const k = Math.min(1, Math.max(0, (t - a[i]) / (a[i + 1] - a[i])));
+  return v[i] + (v[i + 1] - v[i]) * k;
+}
+
+export function fmtTime(ms, tenths = false) {
+  const neg = ms < 0; ms = Math.abs(ms);
+  const m = Math.floor(ms / 60000);
+  const s = Math.floor((ms % 60000) / 1000);
+  let out = `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+  if (tenths) out += ',' + Math.floor((ms % 1000) / 100);
+  return (neg ? '−' : '') + out;
+}
+
+export function fmtNum(v, digits = 1) {
+  if (!Number.isFinite(v)) return '—';
+  let out = v.toFixed(digits);
+  if (/^-0(\.0+)?$/.test(out)) out = out.slice(1);
+  return out.replace('.', ',').replace('-', '−');
+}
