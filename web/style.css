@@ -257,6 +257,11 @@ table.events tr.is-crit td:nth-child(3), table.events tr.is-crit td:nth-child(10
 }
 
 .toast { position: absolute; left: 50%; bottom: 76px; transform: translateX(-50%); max-width: min(560px, 90%); padding: 10px 16px; border-radius: var(--r-sm); background: var(--ink); color: var(--bg); font-size: 14px; z-index: 4; }
+.chip--live { display: inline-flex; align-items: center; gap: 8px; background: var(--surface-2); color: var(--ink); }
+.chip--live::before { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); animation: live-blink 1.6s ease-in-out infinite; }
+@keyframes live-blink { 50% { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .chip--live::before { animation: none; } }
+.shift-item--live span:first-child { color: var(--ink); }
 .chip--none { background: var(--surface-2); color: var(--ink-2); }
 .track:has(.track__range:focus-visible) { outline: 2px solid var(--ink-2); outline-offset: 2px; }
 .round:disabled { opacity: .35; cursor: default; }

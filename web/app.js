@@ -214,7 +214,7 @@ async function pollShifts() {
   remote.names = list.map((x) => x.id);
   if (remote.first) {
     remote.first = false;
-    if ((remote.open || !state.cur) && list.length) await loadRemote(list[0].id);
+    if ((remote.open || !state.cur) && list.length) await loadRemote(list[0].id, true);
     remote.open = false;
   } else if (fresh.length) {
     // свежая выгрузка открывается сама, но не прерывает проигрывание: тогда она просто появится в списке
@@ -259,20 +259,161 @@ function connectEsp(addr) {
   remote.names = []; remote.known = new Set();
   remote.first = true; remote.open = true; remote.ok = false;
   setRemoteStatus();
+  liveReset(null);
+  live.autoOpen = true;
   renderShiftList();
   pollShifts();
+  pollLive();
 }
 
-async function loadRemote(id) {
+async function loadRemote(id, auto = false) {
   const have = state.shifts.find((s) => s.fileName === id);
   if (have) { openShift(have); return; }
   try {
     const r = await fetch(`${remote.base}shift?id=${encodeURIComponent(id)}`, { cache: 'no-store', signal: AbortSignal.timeout(4000) });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    if (auto && state.cur?.live) return; // пока качали, открылась живая смена: она важнее
     addShift(await r.text(), id);
   } catch (e) {
     showError(`Смена ${id} не загрузилась: ${e.message}`);
   }
+}
+
+/* ---------- живой режим: смена идёт, данные приходят по ходу ---------- */
+
+// Строки те же, что в выгрузке (L, CFG, TH, D, E, S), источник любой: /live у ESP32 или поток по USB.
+// Из накопленного собирается обычная выгрузка и разбирается parseDump, дальше всё как у записи.
+const live = {
+  sess: null, cfg: [], d: [], lastT: -1, ev: new Map(), s: null, ended: false, score: null,
+  shift: null, timer: 0, fails: 0, dirty: false, chartsAt: 0, evSig: '', source: '',
+};
+
+function liveReset(sess) {
+  Object.assign(live, { sess, cfg: [], d: [], lastT: -1, ev: new Map(), s: null, ended: false, score: null, shift: null, evSig: '' });
+}
+
+// одна порция строк; true — пришло что-то новое
+function liveFeed(text) {
+  let changed = false;
+  for (const raw of String(text).split('\n')) {
+    const line = raw.trim();
+    const f = line.split(',');
+    switch (f[0]) {
+      case 'L': {
+        if (live.sess !== f[1]) { liveReset(f[1]); changed = true; }
+        const ended = f[2] === '1';
+        if (ended !== live.ended || +f[3] !== live.score) changed = true;
+        live.ended = ended; live.score = +f[3];
+        break;
+      }
+      case 'CFG': if (!live.cfg.length || live.cfg[0] !== line) { live.cfg = [line]; changed = true; } break;
+      case 'TH': if (!live.cfg.includes(line)) { live.cfg.push(line); changed = true; } break;
+      case 'D': {
+        const t = +f[1];
+        if (t > live.lastT) { live.d.push(line); live.lastT = t; changed = true; }
+        else if (t < live.lastT - 2000 && live.sess === 'usb') { liveReset('usb'); live.d.push(line); live.lastT = t; changed = true; }
+        break;
+      }
+      case 'E': if (live.ev.get(+f[1]) !== line) { live.ev.set(+f[1], line); changed = true; } break;
+      case 'S': if (live.s !== line) { live.s = line; live.ended = true; changed = true; } break;
+      default:
+    }
+  }
+  return changed;
+}
+
+function liveText() {
+  const first = live.d.length ? live.d[0].split(',')[1] : 0;
+  const ev = [...live.ev.keys()].sort((a, b) => a - b).map((k) => live.ev.get(k));
+  return ['DUMP,BEGIN,1', ...live.cfg, `H,10,${live.d.length},${first},${live.lastT},${live.ended ? 1 : 0}`,
+    ...live.d, ...ev, ...(live.s ? [live.s] : []), 'DUMP,END'].join('\n');
+}
+
+function liveShift() {
+  if (!live.cfg.length || !live.d.length) return null;
+  let shift;
+  try { shift = parseDump(liveText()); } catch { return null; }
+  shift.name = 'вживую';
+  shift.fileName = 'live.csv';
+  shift.live = true;
+  shift.liveScore = live.score;
+  shift.rawText = '';
+  shift.track = buildTrack(shift);
+  return shift;
+}
+
+// новые данные: пересобрать смену и, если она на экране, обновить вид без перезапуска
+function liveApply() {
+  const shift = liveShift();
+  if (!shift) return;
+  const wasOpen = state.cur?.live;
+  live.shift = shift;
+  if (!wasOpen) {
+    // живая смена открывается сама, если на экране ничего не проигрывается
+    if (!state.cur || (!state.playing && !state.cur.live && live.autoOpen)) { live.autoOpen = false; openLive(); }
+    renderShiftList();
+    return;
+  }
+  if (live.openSess !== live.sess) { openLive(); return; } // на плате началась новая смена
+  const keepT = state.t;
+  state.cur = shift;
+  renderShiftList();
+  state.t = Math.min(keepT, shift.tEnd);
+  liveHeader(shift);
+  const sig = shift.events.map((e) => `${e.n}:${e.penalty}:${e.dur}`).join('|');
+  if (sig !== live.evSig) { live.evSig = sig; renderSide(shift); renderTable(shift); }
+  renderTrack(shift);
+  rover.setTrack(shift.track);
+  const now = performance.now();
+  if (now - live.chartsAt > 3000 || live.ended) { live.chartsAt = now; renderCharts(shift); }
+  if (!state.playing) update();
+}
+
+function liveHeader(shift) {
+  const dur = shift.tEnd - shift.tStart;
+  $('shiftTitle').textContent = live.ended ? 'Смена закрыта' : 'Смена идёт';
+  $('shiftMeta').textContent = `${shift.cfg.planet}, ${fmtTime(dur)}, ${live.source}`;
+  const s = shift.summary;
+  const score = s ? s.score : shift.liveScore ?? scoreAt(shift, shift.tEnd);
+  $('scoreTotal').textContent = `${score} из ${shift.cfg.startScore}`;
+  const chip = $('gradeChip');
+  chip.textContent = s ? s.grade : 'Вживую';
+  chip.className = 'chip' + (s && s.gradeCode === 'OTSTRANEN' ? ' chip--bad' : '') + (s ? '' : ' chip--live');
+  $('csvLink').hidden = !live.ended;
+}
+
+function openLive() {
+  if (!live.shift) return;
+  live.openSess = live.sess;
+  openShift(live.shift);
+  live.evSig = live.shift.events.map((e) => `${e.n}:${e.penalty}:${e.dur}`).join('|');
+  live.chartsAt = performance.now();
+  liveHeader(live.shift);
+  state.t = Math.max(live.shift.tStart, live.shift.tEnd - LIVE_LAG);
+  state.follow = true;
+  setPlaying(true);
+}
+
+const LIVE_LAG = 400; // мс: ровер отстаёт от последнего отсчёта, зато едет плавно между опросами
+
+async function pollLive() {
+  clearTimeout(live.timer);
+  const base = remote.base; // '' — тот же сервер (tools/serve.py --live)
+  try {
+    const q = live.sess == null ? '' : `?s=${encodeURIComponent(live.sess)}&t=${live.lastT}`;
+    const r = await fetch(`${base}live${q}`, { cache: 'no-store', signal: AbortSignal.timeout(2000) });
+    if (r.status === 404) return; // старая прошивка без живого режима
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const text = await r.text();
+    if (base !== remote.base) return;
+    live.fails = 0;
+    live.source = base ? 'вживую с ESP32' : 'вживую с локального сервера';
+    if (liveFeed(text)) liveApply();
+  } catch {
+    if (base !== remote.base) return;
+    live.fails++;
+  }
+  live.timer = setTimeout(pollLive, live.fails ? Math.min(3000, 250 * 2 ** live.fails) : 250);
 }
 
 function renderShiftList() {
@@ -289,7 +430,18 @@ function renderShiftList() {
     b.addEventListener('click', () => loadRemote(n));
     box.appendChild(b);
   }
-  if (!state.shifts.length && !pending.length) {
+  if (live.shift) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'shift-item shift-item--live' + (state.cur?.live ? ' is-on' : '');
+    b.innerHTML = '<span></span><span class="mono"></span>';
+    b.children[0].textContent = live.ended ? 'Только что, вживую' : 'Сейчас, вживую';
+    b.children[1].textContent = live.score != null ? `${live.score} б.` : '';
+    if (state.cur?.live) b.setAttribute('aria-current', 'true');
+    b.addEventListener('click', openLive);
+    box.appendChild(b);
+  }
+  if (!state.shifts.length && !pending.length && !live.shift) {
     box.innerHTML = '<span class="empty-note small" style="padding:0 12px">Пока ничего не открыто</span>';
     return;
   }
@@ -337,6 +489,8 @@ function openShift(shift) {
   state.csvUrl = URL.createObjectURL(new Blob([shift.raw], { type: 'text/csv' }));
   $('csvLink').href = state.csvUrl;
   $('csvLink').download = /\.csv$/i.test(shift.fileName) ? shift.fileName : 'shift.csv';
+  $('csvLink').hidden = !!shift.live;
+  state.follow = false;
 
   const warns = [...shift.warnings];
   if (shift.empty) warns.unshift('В выгрузке нет отсчётов: смена не записывалась.');
@@ -1023,6 +1177,7 @@ function update() {
 function seek(t) {
   const s = state.cur;
   if (!s) return;
+  if (s.live && state.playing) setPlaying(false); // перемотка в живой смене: остаёмся там, куда перемотали
   state.t = Math.min(s.tEnd, Math.max(s.tStart, t));
   update();
 }
@@ -1053,7 +1208,8 @@ const ICON_PAUSE = '<path d="M8 5.5v13M16 5.5v13" stroke="currentColor" stroke-w
 
 function setPlaying(on) {
   const s = state.cur;
-  if (on && s && state.t >= s.tEnd - 1) state.t = s.tStart;
+  if (on && s?.live && !live.ended) { state.follow = true; state.t = Math.max(state.t, s.tEnd - 2000); }
+  else if (on && s && state.t >= s.tEnd - 1) state.t = s.tStart;
   state.playing = on && !!s;
   state.lastFrame = performance.now();
   $('playIcon').innerHTML = state.playing ? ICON_PAUSE : ICON_PLAY;
@@ -1062,8 +1218,17 @@ function setPlaying(on) {
 
 function loop(now) {
   if (state.playing && state.cur) {
-    state.t += (now - state.lastFrame) * state.speed;
-    if (state.t >= state.cur.tEnd) { state.t = state.cur.tEnd; setPlaying(false); }
+    const cur = state.cur;
+    if (cur.live && state.follow) {
+      // живая смена: идём в реальном времени чуть позади последнего отсчёта, сильно отстали — догоняем
+      state.t += now - state.lastFrame;
+      if (cur.tEnd - state.t > 2000) state.t = cur.tEnd - LIVE_LAG;
+      if (state.t > cur.tEnd) state.t = cur.tEnd;
+      if (live.ended && state.t >= cur.tEnd) setPlaying(false);
+    } else {
+      state.t += (now - state.lastFrame) * state.speed;
+      if (state.t >= cur.tEnd) { state.t = cur.tEnd; setPlaying(false); }
+    }
     update();
   }
   state.lastFrame = now;
@@ -1129,4 +1294,4 @@ renderShiftList();
 requestAnimationFrame(loop);
 if (new URLSearchParams(location.search).has('demo')) loadDemo();
 const espParam = new URLSearchParams(location.search).get('esp');
-if (espParam) connectEsp(espParam); else pollShifts();
+if (espParam) connectEsp(espParam); else { live.autoOpen = true; pollShifts(); pollLive(); }
