@@ -64,7 +64,7 @@ def main():
             if c == "q":
                 stop = True
                 return
-            if c and c in "endfh":
+            if c and c in "endfhl":
                 port.write(c.encode())
 
     threading.Thread(target=keys, daemon=True).start()
@@ -92,7 +92,8 @@ def main():
             if line.startswith("DUMP,BEGIN"):
                 dump = [line]
                 continue
-            print(line)
+            if not line.startswith(("D,", "L,")):   # живой поток (команда l) в консоль не сыплем
+                print(line)
             if line.startswith("S,"):          # смена закрыта — забираем запись
                 time.sleep(0.2)
                 port.write(b"d")

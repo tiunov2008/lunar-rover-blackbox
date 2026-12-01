@@ -17,7 +17,7 @@
 //                    (PA2 → ESP32 GPIO16 RX2, PA3 ← ESP32 GPIO17 TX2, общий GND)
 //
 //  Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения),
-//           h — помощь. С радиомодема — с префиксом: #e, #n, #d
+//           l — живой поток для страницы вкл/выкл, h — помощь. С радиомодема — с префиксом: #e, #n, #d
 //
 //  ВСЕ ПОРОГИ — в include/config.h
 // =====================================================================
@@ -80,6 +80,7 @@ __attribute__((weak)) void modemSetup() {}
 __attribute__((weak)) void modemLoop() {}     // вызывается в каждом loop(), не должен блокировать
 __attribute__((weak)) void modemShiftEnded(const BlackBox&, const Recorder&, uint32_t) {}
 __attribute__((weak)) bool modemDumpSaved(Print&) { return false; }   // последняя смена из флеша
+__attribute__((weak)) void modemSample(const BlackBox&, const Sample&) {}  // каждый отсчёт 50 Гц (живой режим по Wi-Fi)
 void boxCommand(char c);                      // для модема: 'e' — завершить смену, 'n' — новая
 
 // =====================================================================
@@ -468,12 +469,76 @@ void newShift() {
   serialOut.str(" баллов\r\n");
   shiftStart = millis();
   lastSampleT = 0;
+  liveSession++;
+  if (liveOn) liveStart();
+}
+
+// =====================================================================
+//  Живой поток в Serial (команда l): страница показывает смену по ходу, без завершения.
+//  Строки те же, что в выгрузке, плюс заголовок L раз в секунду:
+//    L,<сессия>,<смена закрыта 0/1>,<балл>,<время смены, мс>
+//    CFG, TH         — при включении и в начале каждой смены
+//    D,...           — 10 раз в секунду (крен и тангаж с десятыми)
+//    E,...           — новое нарушение или изменение штрафа/тяжести; тот же номер может прийти повторно
+//    S,...           — смена закрыта (печатается всегда)
+// =====================================================================
+bool     liveOn = false;
+uint16_t liveSession = 0;         // номер смены с момента включения платы
+uint32_t liveNextD = 0, liveNextL = 0;
+int      liveSent = 0;            // сколько событий журнала уже отправлено
+uint16_t liveSentPen[BlackBox::MAX_EVENTS];
+uint8_t  liveSentSev[BlackBox::MAX_EVENTS];
+uint32_t liveSentDur[BlackBox::MAX_EVENTS];
+
+void liveHeader(uint32_t t) {
+  serialOut.str("L,"); serialOut.num(liveSession);
+  serialOut.str(","); serialOut.num(box.ended());
+  serialOut.str(","); serialOut.num(box.score());
+  serialOut.str(","); serialOut.num((long)t); serialOut.str("\r\n");
+}
+
+void liveStart() {                // начало потока или новой смены
+  liveSent = 0; liveNextD = 0; liveNextL = 0;
+  liveHeader(box.ended() ? endT : 0);
+  box.printConfigCsv(serialOut);
+}
+
+// durToo: заодно отправить события, у которых выросла длительность (раз в секунду и в конце)
+void liveEvents(bool durToo) {
+  for (int i = 0; i < box.eventCount(); i++) {
+    const Event& e = box.event(i);
+    bool fresh = i >= liveSent;
+    if (fresh || e.penalty != liveSentPen[i] || e.sev != liveSentSev[i] || (durToo && e.dur_ms != liveSentDur[i])) {
+      box.printEventCsv(serialOut, i);
+      liveSentPen[i] = e.penalty; liveSentSev[i] = e.sev; liveSentDur[i] = e.dur_ms;
+    }
+  }
+  liveSent = box.eventCount();
+}
+
+void liveSample(const Sample& s) {
+  if (!liveOn) return;
+  if (s.t_ms >= liveNextD) {
+    liveNextD = s.t_ms - s.t_ms % (1000 / REC_HZ) + 1000 / REC_HZ;
+    serialOut.str("D,"); serialOut.num((long)s.t_ms);
+    serialOut.str(","); serialOut.fix(s.roll, 1);
+    serialOut.str(","); serialOut.fix(s.pitch, 1);
+    serialOut.str(","); serialOut.fix(s.acc, 2);
+    serialOut.str(","); serialOut.fix(s.jerk, 1);
+    serialOut.str(","); serialOut.num(lroundf(s.yaw));
+    serialOut.str(","); serialOut.num(lroundf(s.dist_mm));
+    serialOut.str(","); serialOut.num(s.dir); serialOut.str("\r\n");
+  }
+  bool sec = s.t_ms >= liveNextL;
+  liveEvents(sec);
+  if (sec) { liveNextL = s.t_ms + 1000; liveHeader(s.t_ms); }
 }
 
 void endShift() {
   if (box.ended()) return;
   endT = millis() - shiftStart;
   box.endShift(endT);
+  if (liveOn) { liveEvents(true); liveHeader(endT); }
   box.printSummaryCsv(serialOut);   // строка S — сигнал радиомодему, что смена закрыта
   showGrade();
   modemShiftEnded(box, rec, endT);  // ESP32: сохранить смену во флеш для веб-страницы
@@ -493,13 +558,20 @@ void command(char c) {
     // последняя сохранённая смена из флеша (ESP32) — после перезагрузки, когда в ОЗУ записи уже нет
     if (!modemDumpSaved(Serial)) serialOut.str("Во флеше нет сохранённых смен\r\n");
   }
+  else if (c == 'l' || c == 'L') {
+    liveOn = !liveOn;
+    if (liveOn) {
+      liveStart();
+      if (box.ended()) box.printSummaryCsv(serialOut);   // смена уже закрыта — сразу итог
+    } else serialOut.str("Живой поток выключен\r\n");
+  }
   else if (c == 'h' || c == 'H' || c == '?') help();
 }
 
 void boxCommand(char c) { command(c); }
 
 void help() {
-  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), h — помощь\r\n");
+  serialOut.str("Команды: e — завершить смену, n — новая смена, d — выгрузить запись (после завершения), f — последняя смена из флеша (ESP32), l — живой поток вкл/выкл, h — помощь\r\n");
 }
 
 // Кнопка с антидребезгом: true в момент нажатия
@@ -588,6 +660,8 @@ void loop() {
   process(m, dt, s);
   box.update(s);
   rec.add(s);
+  modemSample(box, s);              // ESP32: живой режим по Wi-Fi (src/modem.cpp)
+  liveSample(s);                    // живой поток в Serial (команда l)
   if (box.overturned()) {           // ровер опрокинулся — смена окончена, сразу отчёт
     endShift();
     return;
