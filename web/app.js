@@ -555,6 +555,8 @@ const rover = (() => {
     if (!r.ok) return;
     new GLTFLoader().load('models/rover.glb', (g) => {
       const m = g.scene;
+      m.rotation.y = -Math.PI / 2; // в модели нос смотрит по +X, в сцене вперёд это +Z
+      m.updateMatrixWorld(true);
       const bb = new THREE.Box3().setFromObject(m);
       const size = bb.getSize(new THREE.Vector3());
       const k = base / Math.max(size.x, size.z);
