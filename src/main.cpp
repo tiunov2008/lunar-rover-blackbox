@@ -234,17 +234,40 @@ void mul(const float v[3], float out[3]) {
     out[i] = R[i][0] * v[0] + R[i][1] * v[1] + R[i][2] * v[2];
 }
 
+// Мелодия на время калибровки (≈1 с): играет без задержек, по тикам из цикла калибровки
+struct Note { uint16_t f, ms; };   // f = 0 — пауза
+const Note CALIB_MELODY[] = {{523, 110}, {659, 110}, {784, 110}, {1047, 220}, {0, 90}, {784, 110}, {1047, 260}};
+const int CALIB_MELODY_N = sizeof(CALIB_MELODY) / sizeof(CALIB_MELODY[0]);
+int      melIdx = -1;             // −1 — не играет
+uint32_t melNext = 0;
+
+void melodyStart() { melIdx = 0; melNext = 0; }
+void melodyStop()  { melIdx = -1; buzzOff(); }
+void melodyTick(uint32_t now) {
+  if (melIdx < 0 || (int32_t)(now - melNext) < 0) return;
+  if (melIdx >= CALIB_MELODY_N) { melodyStop(); return; }
+  const Note& n = CALIB_MELODY[melIdx++];
+  if (n.f) buzz(n.f, n.ms - 15); else buzzOff();   // 15 мс тишины между нотами — звучит раздельно
+  melNext = now + n.ms;
+}
+
 bool calibrate() {
   float sa[3] = {0, 0, 0}, sw[3] = {0, 0, 0};
   int n = 0;
+  melodyStart();
   for (int k = 0; k < CALIB_SAMPLES; k++) {
+    uint32_t t0 = millis();
+    melodyTick(t0);
+    buzzTick(t0);
     Imu m;
     if (mpuRead(m)) {
       for (int i = 0; i < 3; i++) { sa[i] += m.a[i]; sw[i] += m.w[i]; }
       n++;
     }
-    delay(1000 / SAMPLE_HZ);
+    while (millis() - t0 < 1000 / SAMPLE_HZ) { melodyTick(millis()); buzzTick(millis()); delay(1); }
   }
+  // доигрываем хвост мелодии (замеры уже сделаны)
+  while (melIdx >= 0) { uint32_t t = millis(); melodyTick(t); buzzTick(t); delay(1); }
   if (n == 0) { serialOut.str("ОШИБКА: при калибровке MPU6050 не прочитан ни разу\r\n"); return false; }
   float g0[3];
   for (int i = 0; i < 3; i++) { g0[i] = sa[i] / n; gyroBias[i] = sw[i] / n; }
@@ -450,29 +473,6 @@ uint32_t endT = 0;   // длительность завершённой смен
 
 uint32_t lastSampleT = 0;   // время прошлого отсчёта датчика (0 — смена только началась)
 
-void newShift() {
-  buzzOff();
-  digitalWrite(PIN_LED_G, LOW);
-  digitalWrite(PIN_LED_Y, HIGH);
-  digitalWrite(PIN_LED_R, LOW);
-  serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
-  bool ok = calibrate();
-  resetFilter();
-  box.reset();
-  rec.reset();
-  serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
-  serialOut.fix(gLocal, 3);
-  serialOut.str(" (в земных g)\r\n");
-  box.printConfig();
-  serialOut.str("Смена началась. Старт: ");
-  serialOut.num(START_SCORE);
-  serialOut.str(" баллов\r\n");
-  shiftStart = millis();
-  lastSampleT = 0;
-  liveSession++;
-  if (liveOn) liveStart();
-}
-
 // =====================================================================
 //  Живой поток в Serial (команда l): страница показывает смену по ходу, без завершения.
 //  Строки те же, что в выгрузке, плюс заголовок L раз в секунду:
@@ -532,6 +532,29 @@ void liveSample(const Sample& s) {
   bool sec = s.t_ms >= liveNextL;
   liveEvents(sec);
   if (sec) { liveNextL = s.t_ms + 1000; liveHeader(s.t_ms); }
+}
+
+void newShift() {
+  buzzOff();
+  digitalWrite(PIN_LED_G, LOW);
+  digitalWrite(PIN_LED_Y, HIGH);
+  digitalWrite(PIN_LED_R, LOW);
+  serialOut.str("\r\n=== НОВАЯ СМЕНА: калибровка 1 с, ровер должен стоять ровно ===\r\n");
+  bool ok = calibrate();
+  resetFilter();
+  box.reset();
+  rec.reset();
+  serialOut.str(ok ? "Калибровка OK. Местное g = " : "Калибровка не удалась, оси датчика как есть. g = ");
+  serialOut.fix(gLocal, 3);
+  serialOut.str(" (в земных g)\r\n");
+  box.printConfig();
+  serialOut.str("Смена началась. Старт: ");
+  serialOut.num(START_SCORE);
+  serialOut.str(" баллов\r\n");
+  shiftStart = millis();
+  lastSampleT = 0;
+  liveSession++;
+  if (liveOn) liveStart();
 }
 
 void endShift() {
