@@ -435,9 +435,9 @@ static void status() {
     v = sim.speed(); yaw = sim.yawDeg(); pitch = sim.pitchDeg(); roll = sim.rollDeg(); z = sim.z();
     lifted = ctl.lifted; gz = ctl.groundZ;
   }
-  const char* g = pinOut[25] ? "\x1b[42m З \x1b[0m" : " · ";
-  const char* y = pinOut[26] ? "\x1b[43m Ж \x1b[0m" : " · ";
-  const char* r = pinOut[27] ? "\x1b[41m К \x1b[0m" : " · ";
+  const char* g = pinOut[16] ? "\x1b[42m З \x1b[0m" : " · ";
+  const char* y = pinOut[17] ? "\x1b[43m Ж \x1b[0m" : " · ";
+  const char* r = pinOut[18] ? "\x1b[41m К \x1b[0m" : " · ";
   printf("\r%s%s%s %s | %s | скорость %+.2f м/с  курс %+4.0f°  тангаж %+3.0f°  крен %+3.0f°  высота %+.2f м%s%s   \x1b[K",
          g, y, r, buzzerF ? "♪" : " ", bridgeOn ? "мост ✓" : "моста нет", v, yaw, pitch, roll, z,
          lifted ? (z - gz > 0.01 ? "  В РУКЕ" : "  в руке") : "",

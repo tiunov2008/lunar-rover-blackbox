@@ -187,7 +187,7 @@ jobs:
           - \`rover_esp32-full.bin\` — ESP32 ровера
           - \`pult_remote-full.bin\` — ESP32 радиопульта
           - \`motor_test-full.bin\` — тест моторов ровера: оба крутятся вперёд без остановок
-          - \`motor_test_right-full.bin\` — тест: крутится только правый мотор (GPIO18 ШИМ, 16/17/19 = 0)
+          - \`motor_test_right-full.bin\` — тест: крутится только правый мотор (D27 ШИМ, D25/D26/D14 = 0)
 
           \`python -m esptool --chip esp32 --port COM5 --baud 460800 write_flash 0x0 rover_esp32-full.bin\`
           (или https://espressif.github.io/esptool-js/ , адрес 0x0). Подробно: docs/flash_esp32.md
