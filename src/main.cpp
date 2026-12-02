@@ -439,6 +439,12 @@ struct Button {
 Button btnEnd{PIN_BTN_END}, btnNew{PIN_BTN_NEW};
 
 // =====================================================================
+bool mpuOk = false;   // MPU6050 ответил (без него ящик ждёт датчик, а Wi-Fi работает)
+void mpuMissing() {
+  serialOut.str("ОШИБКА: MPU6050 не отвечает по адресу 0x68 — проверьте SDA 21, SCL 22, питание 3V3 и GND. "
+                "Красный мигает, пробую раз в секунду; Wi-Fi работает\r\n");
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_BTN_END, INPUT_PULLUP);
@@ -453,15 +459,14 @@ void setup() {
   box.begin(&serialOut);
 
   serialOut.str("\r\n##### ЛУННЫЙ АВТОПИЛОТ — бортовой чёрный ящик #####\r\n");
-  if (!mpuBegin()) {
-    serialOut.str("ОШИБКА: MPU6050 не отвечает по адресу 0x68\r\n");
-    digitalWrite(PIN_LED_R, HIGH);
-    while (true) delay(100);
-  }
-  help();
-  newShift();
+  // Wi-Fi и пульт поднимаются всегда, даже без датчика: по Wi-Fi видно, что плата жива,
+  // а сохранённые смены можно забрать
   modemSetup();
   driveSetup();                     // после modemSetup: ESP-NOW работает поверх уже поднятого Wi-Fi
+  help();
+  mpuOk = mpuBegin();
+  if (mpuOk) newShift();
+  else mpuMissing();
 }
 
 void loop() {
@@ -470,6 +475,25 @@ void loop() {
   buzzTick(now);
   modemLoop();
   driveLoop();
+
+  // Датчика не было при включении: пробуем раз в секунду, нашёлся — сразу новая смена
+  if (!mpuOk) {
+    while (Serial.available()) Serial.read();
+    static uint32_t retryAt = 0;
+    if ((int32_t)(now - retryAt) >= 0) {
+      retryAt = now + 1000;
+      static bool blink = false;
+      blink = !blink;
+      digitalWrite(PIN_LED_R, blink);                     // мигает красный: датчика нет
+      if (mpuBegin()) {
+        mpuOk = true;
+        digitalWrite(PIN_LED_R, LOW);
+        serialOut.str("MPU6050 найден\r\n");
+        newShift();
+      }
+    }
+    return;
+  }
 
   // Команды с компьютера — одной буквой
   while (Serial.available()) command(Serial.read());
