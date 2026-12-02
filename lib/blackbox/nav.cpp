@@ -18,7 +18,7 @@ static float wrap180(float a) {
 void Nav::reset() {
   q_[0] = 1; q_[1] = q_[2] = q_[3] = 0;
   for (int i = 0; i < 3; i++) { bw_[i] = 0; p_[i] = 0; ckP_[i] = 0; }
-  v_ = 0; vz_ = 0; aUpF_ = 0; vPre_ = 0; zFix_ = 0; liftOn_ = false; airborne_ = false; liftMs_ = liftQuietMs_ = 0; aFwd_ = 0; dist_ = 0; ckDist_ = 0;
+  v_ = 0; vz_ = 0; aUpF_ = 0; vPre_ = 0; zFix_ = 0; liftOn_ = false; airborne_ = false; tipped_ = false; liftMs_ = liftQuietMs_ = 0; aFwd_ = 0; dist_ = 0; ckDist_ = 0;
   roll_ = pitch_ = yawW_ = yawU_ = 0;
   quietMs_ = 0; hintZeroMs_ = 0;
   refOk_ = false;
@@ -189,6 +189,14 @@ void Nav::update(const float a[3], const float w[3], float dt, float g0, int8_t 
   if (sp > 1) sp = 1;
   if (sp < -1) sp = -1;
   pitch_ = -asinf(sp) * R2D;
+  // Перевёрнут (крен или тангаж больше угла опрокидывания из геометрии ровера): на колёсах он не стоит,
+  // значит не едет — ни пультом, ни рукой по столу. Скорость 0, положение и высота заморожены.
+  // Иначе остаток ускорения (смещение нуля датчика другим боком к g) интегрировался бы в «езду»
+  {
+    static const float rollOver = atan2f(ROVER_TRACK_MM * 0.5f, ROVER_CG_HEIGHT_MM) * R2D;
+    static const float pitchOver = atan2f(ROVER_WHEELBASE_MM * 0.5f, ROVER_CG_HEIGHT_MM) * R2D;
+    tipped_ = fabsf(roll_) > rollOver || fabsf(pitch_) > pitchOver;
+  }
   float yw = atan2f(2 * (q0 * q3 + q1 * q2), 1 - 2 * (q2 * q2 + q3 * q3)) * R2D;
   yawU_ += wrap180(yw - yawW_);
   yawW_ = yw;
@@ -199,7 +207,7 @@ void Nav::update(const float a[3], const float w[3], float dt, float g0, int8_t 
   aFwd_ = linX / (g0 * G_MS2);                  // доли местного g — для штрафов
 
   // --- 7. Скорость (только вдоль носа) ---
-  if (still_ || airborne_) v_ = 0;                 // стоит или его держат в руке (колёса в воздухе)
+  if (still_ || airborne_ || tipped_) v_ = 0;      // стоит, его держат в руке (колёса в воздухе) или он перевёрнут
   else if (cruise) {
     // газ ровный дольше NAV_CRUISE_MS — моторы держат скорость: не интегрируем остаток ускорения
     // (это ошибка тангажа, который сейчас как раз подстраивается по g) и не «подтекаем»
@@ -241,7 +249,9 @@ void Nav::update(const float a[3], const float w[3], float dt, float g0, int8_t 
   if (stillImu_ || driven) airborne_ = false;         // поставили (лежит неподвижно) или водитель дал газ
   bool moving = fabsf(v_) > NAV_MOVE_MIN_MS || driven;
   float startTh = (moving ? NAV_LIFT_START_DRIVE_G : NAV_LIFT_START_G) * gt;
-  if (!liftOn_) {
+  if (tipped_) {                                      // перевёрнут: подъёма рукой не считаем, высота стоит
+    liftOn_ = false; airborne_ = false; vz_ = 0; vPre_ = 0;
+  } else if (!liftOn_) {
     // Короткий интеграл с утечкой: скорость, набранная за последние ~0.25 с. Пока сглаженное
     // ускорение дорастает до порога, ровер уже поехал вверх — эту скорость и берём стартовой
     vPre_ += aUp * dt;

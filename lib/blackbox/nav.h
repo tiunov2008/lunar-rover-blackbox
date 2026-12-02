@@ -41,6 +41,7 @@ class Nav {
   float accFwd() const { return aFwd_; }    // продольное ускорение без гравитации, доли местного g
   float speed() const { return v_; }        // м/с вдоль носа (назад — минус)
   float liftSpeed() const { return vz_; }   // м/с вверх сверх езды по склону (ровер подняли)
+  bool  tipped() const { return tipped_; }     // ровер перевёрнут: положение и скорость заморожены
   bool  airborne() const { return airborne_; } // ровер подняли с места и держат: колёса в воздухе
   float dist() const { return dist_; }      // пройденный путь, м (модуль)
   float x() const { return p_[0]; }         // м, вперёд от старта
@@ -60,6 +61,7 @@ class Nav {
   float vPre_ = 0;      // скорость, набранная до начала эпизода (интеграл с утечкой ~0.25 с), м/с
   float zFix_ = 0;     // поправка высоты после эпизода, ещё не применённая, м
   bool liftOn_ = false; // идёт эпизод вертикального движения
+  bool tipped_ = false;   // перевёрнут (угол больше угла опрокидывания): ехать не может, навигация стоит
   bool airborne_ = false; // подняли с места и ещё не поставили: колёса в воздухе, продольная скорость 0
   uint32_t liftMs_ = 0, liftQuietMs_ = 0;
   float aFwd_ = 0;
