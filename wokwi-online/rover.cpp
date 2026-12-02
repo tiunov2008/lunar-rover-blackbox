@@ -27,10 +27,10 @@
 // ---------- Пины ----------
 const uint32_t PIN_BTN_END = 32;
 const uint32_t PIN_BTN_NEW = 33;
-const uint32_t PIN_LED_G   = 25;
-const uint32_t PIN_LED_Y   = 26;
-const uint32_t PIN_LED_R   = 27;
-const uint32_t PIN_BUZZER  = 14;
+const uint32_t PIN_LED_G   = 16;   // RX2
+const uint32_t PIN_LED_Y   = 17;   // TX2
+const uint32_t PIN_LED_R   = 18;
+const uint32_t PIN_BUZZER  = 19;
 const uint32_t PIN_SDA     = 21;
 const uint32_t PIN_SCL     = 22;
 
