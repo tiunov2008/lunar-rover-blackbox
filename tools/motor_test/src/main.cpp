@@ -19,11 +19,20 @@ void setup() {
   Serial.begin(115200);
   for (auto& m : PINS)
     for (uint8_t p : m) ledcAttach(p, 1000, 8);    // ШИМ 1 кГц, 8 бит
+#ifdef ONLY_RIGHT
+  motor(0, 0); motor(1, SPEED);                    // GPIO16 = 0, 17 = 0, 18 = ШИМ, 19 = 0
+  Serial.println("\r\nТест моторов: крутится только ПРАВЫЙ (GPIO18 ШИМ, 16/17/19 = 0)");
+#else
   motor(0, SPEED); motor(1, SPEED);
   Serial.println("\r\nТест моторов: оба крутятся вперёд без остановок");
+#endif
 }
 
 void loop() {
+#ifdef ONLY_RIGHT
+  Serial.printf("[%6.0f с] правый вперёд, скважность %d/255\r\n", millis() / 1000.0f, SPEED);
+#else
   Serial.printf("[%6.0f с] оба вперёд, скважность %d/255\r\n", millis() / 1000.0f, SPEED);
+#endif
   delay(1000);
 }
