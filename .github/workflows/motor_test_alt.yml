@@ -41,7 +41,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="motor-alt-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Тест моторов D25/D26/D27/D14 #${GITHUB_RUN_NUMBER}" \
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Тест моторов полный ход #${GITHUB_RUN_NUMBER}" \
             --latest=false \
-            --notes "Тест моторов: IN1=D25 ШИМ 200/255, IN2=D26 LOW, IN3=D27 ШИМ 200/255, IN4=D14 LOW. Прошивать с адреса 0x0. Основные прошивки в релизах fw-…" \
+            --notes "Тест моторов, полный ход вперёд без ШИМ: D25=0, D26=1 (левый), D27=1, D14=0 (правый). Прошивать с адреса 0x0. Основные прошивки в релизах fw-…" \
             motor_test_alt-full.bin
