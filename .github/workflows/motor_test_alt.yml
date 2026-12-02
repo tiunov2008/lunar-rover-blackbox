@@ -1,0 +1,47 @@
+name: motor-test-alt
+
+# Только тест моторов на пинах D25/D26/D27/D14 (tools/motor_test_alt). Основные прошивки не собирает.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/motor_test_alt/**"
+      - ".github/workflows/motor_test_alt.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.platformio/packages
+            ~/.platformio/platforms
+          key: pio-pkg-v2-${{ hashFiles('platformio.ini', 'remote/platformio.ini') }}
+      - name: PlatformIO
+        run: pip install -q platformio esptool
+      - name: Сборка и единый бинарник с адреса 0x0
+        run: |
+          pio run -d tools/motor_test_alt
+          L=tools/motor_test_alt/.pio/build/esp32dev
+          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          python -m esptool --chip esp32 merge_bin -o motor_test_alt-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
+          ls -la motor_test_alt-full.bin
+      - name: Релиз только с этим тестом
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="motor-alt-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Тест моторов D25/D26/D27/D14 #${GITHUB_RUN_NUMBER}" \
+            --latest=false \
+            --notes "Тест моторов: IN1=D25 ШИМ 200/255, IN2=D26 LOW, IN3=D27 ШИМ 200/255, IN4=D14 LOW. Прошивать с адреса 0x0. Основные прошивки в релизах fw-…" \
+            motor_test_alt-full.bin
