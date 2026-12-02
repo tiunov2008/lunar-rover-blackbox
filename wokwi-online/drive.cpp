@@ -31,6 +31,9 @@ void boxCommand(char c);
 namespace {
 const int N_MOT = 2;
 const uint8_t MOT_PINS[N_MOT][2] = {{16, 17}, {18, 19}};   // левый передний, правый передний
+// Направление моторов: −1 — мотор подключён «наоборот» (на этом ровере левый). Перепутан мотор —
+// поменяйте знак здесь или два провода на клеммах OUT L298N
+const int8_t MOT_DIR[N_MOT] = {-1, 1};
 const uint32_t PWM_HZ = 1000;      // TT-моторы на низкой частоте тянут лучше
 const int MIN_DUTY = 110;          // ниже ~45% мотор TT через L298N (падение ~2 В) не трогается: малый газ сразу отсюда (из 255)
 const float STEER_GAIN = 0.8f;     // насколько руль разводит скорости передних колёс
@@ -48,6 +51,7 @@ bool              nowOk = false;
 volatile int8_t   thrSign = 0;     // газ последней команды, −100…100 % (для навигации)
 
 void motor(int i, int v) {         // v: −255…255
+  v *= MOT_DIR[i];
   int a = v > 0 ? v : 0, b = v < 0 ? -v : 0;
   ledcWrite(MOT_PINS[i][0], a);
   ledcWrite(MOT_PINS[i][1], b);
