@@ -59,6 +59,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
 
       # Платформа и тулчейн ESP32 (~1 ГБ). Без ~/.platformio/.cache — там лежат скачанные
       # архивы тех же пакетов, они удваивали кэш (было 2,6 ГБ и 1,5 минуты на распаковку).
@@ -118,7 +120,11 @@ jobs:
 
       # Программа пересчёта смен для Windows: у пользователя может не быть g++ — мост и serve.py возьмут её
       - name: replay.exe для Windows (пересчёт смены из сырой записи на ноутбуке)
+        # долгий шаг (apt-get mingw): только если менялся код пересчёта, иначе остаётся прежний replay.exe из репозитория
         run: |
+          if git diff --quiet HEAD~1 HEAD -- lib/blackbox tools/replay/replay.cpp tools/replay/replay_core.h include/config.h; then
+            echo "код пересчёта не менялся — replay.exe не пересобираю"; exit 0
+          fi
           sudo apt-get install -y -qq g++-mingw-w64-x86-64 > /dev/null
           x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -DBB_MAX_EVENTS=10000 -static -Iinclude -Ilib/blackbox tools/replay/replay.cpp \
             lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp \
