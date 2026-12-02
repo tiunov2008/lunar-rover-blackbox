@@ -70,7 +70,7 @@
               <div><dt>Рывок</dt><dd id="rJerk" class="mono"></dd></div>
               <div><dt id="lMove">Скорость и путь</dt><dd id="rMove" class="mono"></dd></div>
               <div><dt>От старта</dt><dd id="rHome" class="mono"></dd></div>
-              <div><dt>Высота</dt><dd id="rAlt" class="mono"></dd></div>
+              <div hidden><dt>Высота</dt><dd id="rAlt" class="mono"></dd></div>
               <div><dt>Балл</dt><dd id="rScore" class="mono"></dd></div>
             </dl>
             <div id="status" class="status-pill" role="status" aria-live="polite"></div>
@@ -134,8 +134,8 @@
               </div>
               <div class="route__side">
                 <dl id="routeStats" class="route__stats"></dl>
-                <div class="chart__label"><span>Профиль высоты по пути</span><span id="lblProfile" class="mono muted"></span></div>
-                <canvas id="routeProfile" class="route__profile" aria-label="Профиль высоты"></canvas>
+                <div class="chart__label" hidden><span>Профиль высоты по пути</span><span id="lblProfile" class="mono muted"></span></div>
+                <canvas id="routeProfile" class="route__profile" aria-label="Профиль высоты" hidden></canvas>
               </div>
             </div>
           </section>
@@ -153,7 +153,7 @@
               <div class="chart"><div class="chart__label"><span>Продольное ускорение, g</span><span id="lblAcc" class="mono muted"></span></div><div class="chart__plot" id="chAcc"></div></div>
               <div class="chart"><div class="chart__label"><span>Рывок, g/с</span><span id="lblJerk" class="mono muted"></span></div><div class="chart__plot" id="chJerk"></div></div>
               <div class="chart"><div class="chart__label"><span id="ttlSpeed">Скорость, м/с</span><span id="lblSpeed" class="mono muted"></span></div><div class="chart__plot" id="chSpeed"></div></div>
-              <div class="chart" id="boxAlt"><div class="chart__label"><span>Высота над точкой старта, м</span><span id="lblAlt" class="mono muted"></span></div><div class="chart__plot" id="chAlt"></div></div>
+              <div class="chart" id="boxAlt" hidden><div class="chart__label"><span>Высота над точкой старта, м</span><span id="lblAlt" class="mono muted"></span></div><div class="chart__plot" id="chAlt"></div></div>
               <div class="chart" id="boxHome"><div class="chart__label"><span>Удаление от точки старта, м</span><span id="lblHome" class="mono muted"></span></div><div class="chart__plot" id="chHome"></div></div>
               <div class="chart" id="boxYaw"><div class="chart__label"><span>Курс, °</span><span id="lblYaw" class="mono muted"></span></div><div class="chart__plot" id="chYaw"></div></div>
               <div class="chart"><div class="chart__label"><span>Балл</span><span id="lblScore" class="mono muted"></span></div><div class="chart__plot" id="chScore"></div></div>

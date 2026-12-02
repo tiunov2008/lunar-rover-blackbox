@@ -229,7 +229,7 @@ function trackFromPosition(shift) {
   const hasVel = shift.vel.some(Number.isFinite);
   let path = 0, odo = 0, hd = 0, lx = 0, lz = 0, la = 0, lv = 0, gz = 0;
   for (let i = 0; i < n; i++) {
-    if (Number.isFinite(shift.px[i])) { lz = shift.px[i]; lx = shift.py[i]; la = shift.pz[i]; }
+    if (Number.isFinite(shift.px[i])) { lz = shift.px[i]; lx = shift.py[i]; la = 0; }   // высота не используется: ровер всегда на полу
     if (Number.isFinite(shift.yaw[i])) hd = shift.yaw[i];
     const dt = i ? Math.max(0, (shift.t[i] - shift.t[i - 1]) / 1000) : 0;
     const step = i ? Math.hypot(lx - x[i - 1], lz - z[i - 1], la - alt[i - 1]) : 0;

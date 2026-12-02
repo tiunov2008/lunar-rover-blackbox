@@ -768,7 +768,6 @@ function tooltipHtml(shift, i) {
     if (shift.track.hasYaw) html += row('Курс', `${fmtNum(shift.track.h[i], 0)}°`);
     if (shift.track.hasPos) {
       html += row('От старта', `${fmtNum(shift.track.r[i], 2)} м`);
-      html += row('Высота', `${fmtNum(shift.track.alt[i], 2)} м`);
     }
   }
   html += row('Балл', scoreAt(shift, t));
@@ -927,7 +926,8 @@ function renderCharts(shift) {
     : tr.hasDir ? 'Скорость, м/с, оценка по ускорению, назад со знаком минус' : 'Скорость, м/с, оценка по ускорению';
   const vBack = Math.min(0, ...tr.v);
   $('lblSpeed').textContent = `макс. ${fmtNum(Math.max(...tr.v), 2)} м/с${vBack < -0.005 ? `, назад до ${fmtNum(-vBack, 2)} м/с` : ''}, путь ${fmtNum(tr.total, 1)} м`;
-  $('boxAlt').hidden = $('boxHome').hidden = !tr.hasPos;
+  $('boxAlt').hidden = true;   // высота не используется
+  $('boxHome').hidden = !tr.hasPos;
   if (tr.hasPos) {
     $('lblAlt').textContent = `${fmtNum(tr.altMin, 2)}…${fmtNum(tr.altMax, 2)} м, подъём ${fmtNum(tr.climb, 2)} м`;
     $('lblHome').textContent = `макс. ${fmtNum(tr.maxR, 1)} м`;
@@ -1810,7 +1810,6 @@ function renderRoute(shift) {
     ['Вперёд / влево', `${fmtNum(ez, 2)} м / ${fmtNum(ex, 2)} м`],
   ];
   if (tr.hasPos) {
-    rows.push(['Высота', `от ${fmtNum(tr.altMin, 2)} до ${fmtNum(tr.altMax, 2)} м, в конце ${fmtNum(tr.alt[n - 1], 2)} м`]);
     rows.push(['Подъём / спуск', `${fmtNum(tr.climb, 2)} м / ${fmtNum(tr.descent, 2)} м`]);
   }
   if (tr.hasYaw) {
