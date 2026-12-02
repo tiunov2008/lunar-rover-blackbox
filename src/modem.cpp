@@ -35,6 +35,7 @@
 #include <LittleFS.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <DNSServer.h>
 #include "rc_proto.h"
 // WebSocket для пульта с телефона — библиотека links2004/WebSockets (lib_deps). Где её нет
 // (папка для wokwi.com), телефон ездит через запасной HTTP /drive.
@@ -79,6 +80,9 @@ static int liveHead = 0, liveCount = 0;
 static uint32_t liveSess = 0, liveLastT = 0;
 static const BlackBox* liveBox = nullptr;
 static bool fsOk = false;
+// Captive portal: любой адрес в сети ровера ведёт на 192.168.4.1, поэтому телефон сам открывает
+// пульт при подключении к LunarRover (окно «Вход в сеть» на Android и iPhone, уведомление в Windows)
+static DNSServer dns;
 static String lastEvent = "смен ещё не было";
 
 // ---------- Сырая запись смены: кольцо в ОЗУ → задача → файл ----------
@@ -517,8 +521,22 @@ void modemSetup() {
   web.on("/status", handleStatus);
   web.on("/cmd", handleCmd);
   web.on("/live", handleLive);
-  web.onNotFound([] { sendJson(404, "{\"error\":\"нет такого адреса\"}"); });
+  // Проверки «есть ли интернет» (Android /generate_204, iPhone /hotspot-detect.html, Windows /connecttest.txt …)
+  // идут на чужие адреса, DNS отвечает им 192.168.4.1, а мы отправляем на пульт: система показывает его сама.
+  // Запросы на сам 192.168.4.1 с неизвестным путём — обычная ошибка API
+  web.onNotFound([] {
+    String host = web.hostHeader();
+    if (host.length() && host != WiFi.softAPIP().toString()) {
+      web.sendHeader("Location", "http://" + WiFi.softAPIP().toString() + "/", true);
+      web.sendHeader("Cache-Control", "no-store");
+      web.send(302, "text/plain", "");
+      return;
+    }
+    sendJson(404, "{\"error\":\"нет такого адреса\"}");
+  });
   web.begin();
+  dns.setErrorReplyCode(DNSReplyCode::NoError);
+  dns.start(53, "*", WiFi.softAPIP());
 #if PHONE_WS
   ws.begin();
   ws.onEvent(onWs);
@@ -530,6 +548,7 @@ void modemSetup() {
 
 void modemLoop() {
 #if WIFI_ENABLE
+  dns.processNextRequest();                  // captive portal: все имена → 192.168.4.1
   web.handleClient();                        // без клиентов — микросекунды
 #if PHONE_WS
   ws.loop();
