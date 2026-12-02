@@ -17,6 +17,7 @@ on:
       - "tools/check_web.mjs"
       - ".github/workflows/web.yml"
       - "tools/motor_test_alt/**"
+      - "tools/rover_simple/**"
       - ".github/workflows/motor_test_alt.yml"
   pull_request:
   workflow_dispatch:

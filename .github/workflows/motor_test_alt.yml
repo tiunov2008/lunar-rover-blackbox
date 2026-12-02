@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "tools/motor_test_alt/**"
+      - "tools/rover_simple/**"
       - ".github/workflows/motor_test_alt.yml"
   workflow_dispatch:
 
@@ -30,18 +31,20 @@ jobs:
         run: pip install -q platformio esptool
       - name: Сборка и единый бинарник с адреса 0x0
         run: |
-          pio run -d tools/motor_test_alt
-          L=tools/motor_test_alt/.pio/build/esp32dev
           APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
-          python -m esptool --chip esp32 merge_bin -o motor_test_alt-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
-            0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
-          ls -la motor_test_alt-full.bin
+          for P in motor_test_alt rover_simple; do
+            pio run -d tools/$P
+            L=tools/$P/.pio/build/esp32dev
+            python -m esptool --chip esp32 merge_bin -o $P-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
+              0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
+          done
+          ls -la *-full.bin
       - name: Релиз только с этим тестом
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="motor-alt-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "Тест моторов полный ход #${GITHUB_RUN_NUMBER}" \
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Мини-прошивки: пульт → вперёд, тест моторов #${GITHUB_RUN_NUMBER}" \
             --latest=false \
-            --notes "Тест моторов, полный ход вперёд без ШИМ: D25=0, D26=1 (левый), D27=1, D14=0 (правый). Прошивать с адреса 0x0. Основные прошивки в релизах fw-…" \
-            motor_test_alt-full.bin
+            --notes "rover_simple-full.bin: любое действие на пульте — полный ход вперёд, отпустил — стоп. motor_test_alt-full.bin: полный ход вперёд сразу, без пульта. Пины D25/D26 (левый), D27/D14 (правый), без ШИМ. Прошивать с 0x0. Основные прошивки в релизах fw-…" \
+            rover_simple-full.bin motor_test_alt-full.bin
