@@ -4,7 +4,7 @@
 Он пишется **с адреса 0x0** одним куском. Плата: ESP32 DevKit v1 (4 МБ флеша).
 Раздел для смен (LittleFS) сам форматируется при первом запуске, отдельный файл для него не нужен.
 
-Свежий файл после каждой сборки CI лежит в репозитории: `firmware/esp32-full.bin`.
+Свежий файл после каждой сборки CI лежит в репозитории (`firmware/esp32-full.bin`) и на странице **Releases** (Latest → `rover_esp32-full.bin`, там же `pult_remote-full.bin` для пульта: прошивается так же, с 0x0).
 
 ## Способ 1. Через браузер (Chrome или Edge, ничего не ставим)
 
@@ -36,6 +36,14 @@ esptool.exe --chip esp32 --port COM5 --baud 460800 write_flash 0x0 esp32-full.bi
 ```
 
 В новых версиях esptool команда пишется через дефис, `write-flash`. Старое написание тоже работает.
-Если команда пишет `Failed to connect`, зажмите BOOT при появлении `Connecting....`.
+Если команда пишет `Failed to connect` или `Wrong boot mode detected (0x13)`, плата не ушла в режим прошивки сама
+(так бывает на платах с CH340). Переведите её вручную: зажмите **BOOT**, нажмите и отпустите **EN**, отпустите BOOT и сразу запустите
+
+```
+python -m esptool --chip esp32 --port COM5 --baud 115200 --before no_reset write_flash 0x0 esp32-full.bin
+```
+
+Если и так не выходит, держите BOOT, пока не появится `Writing at 0x…`. После прошивки нажмите EN.
+Порт платы: `python -m serial.tools.list_ports -v` (CH340 — «USB-SERIAL CH340», CP2102 — «Silicon Labs CP210x»).
 
 Стереть флеш целиком, вместе с сохранёнными сменами: `python -m esptool --chip esp32 --port COM5 erase_flash`.

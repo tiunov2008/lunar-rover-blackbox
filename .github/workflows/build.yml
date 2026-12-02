@@ -155,3 +155,31 @@ jobs:
             sleep 5
           done
           exit 1
+
+      # Каждая сборка main — отдельный релиз на GitHub: файлы для прошивки скачиваются без git
+      # (страница Releases, «Latest» — самая свежая). Номер — номер прогона CI.
+      - name: Релиз с прошивками (GitHub Releases)
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="fw-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          MSG=$(git log -1 --format=%s "$GITHUB_SHA")
+          cp firmware/esp32-full.bin rover_esp32-full.bin
+          cp remote/remote-full.bin pult_remote-full.bin
+          cat > notes.md <<EOF2
+          Сборка ${GITHUB_SHA::7}: ${MSG}
+
+          Прошивать каждый файл целиком **с адреса 0x0**:
+          - \`rover_esp32-full.bin\` — ESP32 ровера
+          - \`pult_remote-full.bin\` — ESP32 радиопульта
+
+          \`python -m esptool --chip esp32 --port COM5 --baud 460800 write_flash 0x0 rover_esp32-full.bin\`
+          (или https://espressif.github.io/esptool-js/ , адрес 0x0). Подробно: docs/flash_esp32.md
+
+          \`replay.exe\` — пересчёт смены на ноутбуке (Windows), \`esp32.elf\` — для Wokwi.
+          EOF2
+          sed -i 's/^          //' notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "Прошивка #${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
+            --notes-file notes.md --latest \
+            rover_esp32-full.bin pult_remote-full.bin tools/replay/replay.exe firmware/esp32.elf
