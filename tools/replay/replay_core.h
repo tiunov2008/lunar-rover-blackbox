@@ -84,7 +84,6 @@ inline uint32_t rawReplay(const RawShift& rs, BlackBox& box, Recorder& rec, Out&
     pipe.step(r.raw, dt, r.hint, s);
     box.update(s);
     rec.add(s);
-    if (box.overturned()) break;   // плата в этот момент закрыла смену
   }
   uint32_t endT = rs.endT;
   box.endShift(endT);

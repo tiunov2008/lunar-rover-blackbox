@@ -1881,7 +1881,7 @@ function renderReport(shift) {
       <div><dt>Дальше всего от старта</dt><dd class="mono">${tr ? `${fmtNum(tr.maxR, 1)} м` : '—'}</dd></div>
       <div><dt>Планета</dt><dd>${esc(shift.cfg.planet)}, g = ${fmtNum(shift.cfg.g, 2)} м/с²</dd></div>
     </dl></div>`;
-  if (s?.overturned) h += '<p class="report__alarm">Ровер опрокинулся: смена закрыта автоматически, оценка — «Отстранён от управления».</p>';
+  if (s?.overturned) h += '<p class="report__alarm">Ровер опрокидывался: балл обнулён, оценка — «Отстранён от управления». Управление при этом не отключалось, смена шла до кнопки «Завершить».</p>';
   h += `<div class="table-wrap"><table class="sumtab"><thead><tr><th>Нарушение</th><th class="r">Лёгких</th><th class="r">Критичных</th>
     <th class="r">В зоне, с</th><th class="r">Худший пик</th><th class="r">Порог: лёгкое / критичное</th><th class="r">Штраф</th></tr></thead><tbody>`;
   for (const x of tot) {

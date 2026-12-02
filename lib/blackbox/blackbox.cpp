@@ -216,7 +216,7 @@ void BlackBox::update(const Sample& s) {
       out_->fix(s.roll, 1);
       out_->str("°, тангаж ");
       out_->fix(s.pitch, 1);
-      out_->str("°. Балл обнулён, оператор отстранён\r\n");
+      out_->str("°. Балл обнулён\r\n");
     }
   }
 

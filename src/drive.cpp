@@ -149,7 +149,7 @@ void driveTest(char k) {
 void driveLoop() {
   uint32_t now = millis();
   if (testUntil) {                                         // идёт пробная езда с клавиатуры
-    if ((int32_t)(now - testUntil) >= 0 || box.overturned()) { testUntil = 0; driveStop(); }
+    if ((int32_t)(now - testUntil) >= 0) { testUntil = 0; driveStop(); }
     else { mix(testT, testS); return; }
   }
   RcCmd c;
@@ -164,7 +164,7 @@ void driveLoop() {
     linkUp = alive;
     Serial.println(alive ? (web ? "[пульт] телефон на связи" : "[пульт] связь есть") : "[пульт] связь потеряна — стоп");
   }
-  if (!alive || box.overturned()) { driveStop(); return; }
+  if (!alive) { driveStop(); return; }
   if (!fresh) return;
 
   // ответ пульту: он горит «СВЯЗЬ» и знает балл
