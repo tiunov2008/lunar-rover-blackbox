@@ -53,7 +53,12 @@ struct Event {
 
 class BlackBox {
  public:
-  static const int MAX_EVENTS = 40;
+  // Журнал платы — запасной: 100 эпизодов. Полный журнал без ограничения строит ноутбук (tools/replay
+  // собирается с -DBB_MAX_EVENTS=10000). Сводка по типам и балл считают все эпизоды при любом размере.
+#ifndef BB_MAX_EVENTS
+#define BB_MAX_EVENTS 100
+#endif
+  static const int MAX_EVENTS = BB_MAX_EVENTS;
 
   void begin(Out* out);
   void reset();                        // новая смена

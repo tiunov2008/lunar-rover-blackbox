@@ -44,7 +44,7 @@ jobs:
           grep -q '^DUMP,END' /tmp/shift_lift.csv
       - name: Программа пересчёта tools/replay даёт ту же выгрузку
         run: |
-          g++ -std=c++17 -O2 -Wall -Wextra -ffp-contract=off -Iinclude -Ilib/blackbox tools/replay/replay.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp -o replay
+          g++ -std=c++17 -O2 -Wall -Wextra -ffp-contract=off -DBB_MAX_EVENTS=10000 -Iinclude -Ilib/blackbox tools/replay/replay.cpp lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp -o replay
           ./replay /tmp/demo.raw /tmp/demo.raw.journal.csv -o /tmp/replayed.csv
           cmp /tmp/replayed.csv /tmp/shift_demo.csv
       - name: Виртуальная плата (настоящая прошивка src/main.cpp на ПК) собирается
@@ -107,7 +107,7 @@ jobs:
       - name: replay.exe для Windows (пересчёт смены из сырой записи на ноутбуке)
         run: |
           sudo apt-get install -y -qq g++-mingw-w64-x86-64 > /dev/null
-          x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -static -Iinclude -Ilib/blackbox tools/replay/replay.cpp \
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -ffp-contract=off -DBB_MAX_EVENTS=10000 -static -Iinclude -Ilib/blackbox tools/replay/replay.cpp \
             lib/blackbox/blackbox.cpp lib/blackbox/recorder.cpp lib/blackbox/nav.cpp lib/blackbox/pipeline.cpp lib/blackbox/rawlog.cpp \
             -o tools/replay/replay.exe
           x86_64-w64-mingw32-strip tools/replay/replay.exe

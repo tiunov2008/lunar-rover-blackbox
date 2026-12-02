@@ -110,12 +110,12 @@ int main() {
   b.reset();
   out.echo = false;
   T = 0;
-  for (int i = 0; i < 60; i++) { run(b, 0, 0, 0.35f, 0, 40); run(b, 0, 0, 0, 0, 40); }
+  for (int i = 0; i < BlackBox::MAX_EVENTS + 20; i++) { run(b, 0, 0, 0.35f, 0, 40); run(b, 0, 0, 0, 0, 40); }
   CHECK(b.eventCount() == BlackBox::MAX_EVENTS);
   CHECK(b.score() == 0);
   out.buf.clear();
   b.endShift(T);
-  CHECK(out.buf.find("×60") != std::string::npos);
+  CHECK(out.buf.find("×" + std::to_string(BlackBox::MAX_EVENTS + 20)) != std::string::npos);
   CHECK(out.buf.find("ещё 20") != std::string::npos);
 
   // 12. Самописец: запись, выгрузка, кольцо

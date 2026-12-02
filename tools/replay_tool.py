@@ -32,7 +32,7 @@ def replay_exe(log=print):
         if os.path.isfile(LOCAL) and os.path.getmtime(LOCAL) >= max(os.path.getmtime(s) for s in _sources()):
             return LOCAL
         log("Собираю программу пересчёта смен tools/replay (тот же код, что на плате)…")
-        cmd = [gxx, "-std=c++17", "-O2", "-ffp-contract=off", "-I" + os.path.join(ROOT, "include"), "-I" + LIB,
+        cmd = [gxx, "-std=c++17", "-O2", "-ffp-contract=off", "-DBB_MAX_EVENTS=10000", "-I" + os.path.join(ROOT, "include"), "-I" + LIB,
                os.path.join(RP_DIR, "replay.cpp")] + [os.path.join(LIB, c) for c in LIB_CPP] + ["-o", LOCAL]
         if os.name == "nt":
             cmd.append("-static")

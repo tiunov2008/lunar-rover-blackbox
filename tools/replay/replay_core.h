@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <string>
+#include <algorithm>
 #include <vector>
 #include "config.h"
 #include "blackbox.h"
@@ -107,8 +108,10 @@ inline std::vector<std::string> csvLines(const std::string& text, const char* co
 }
 
 // Полная выгрузка из сырой записи. journal — журнал платы (что она насчитала и пропищала: CFG, TH, E, S),
-// может быть пустым. Если пересчёт с ним расходится, в выгрузку идёт журнал платы (он и был на смене),
-// а в warn — что именно разошлось.
+// может быть пустым. Главный — пересчёт ноутбука: в нём полный журнал без ограничения (плата держит
+// только запасные BB_MAX_EVENTS = 100 эпизодов). Журнал платы нужен для сверки; если он расходится
+// с пересчётом, в warn — что именно. Исключение: пороги платы другие (прошивка с другим config.h) —
+// тогда пересчёт посчитан не по тем порогам, и нарушения с баллом берутся с платы.
 inline std::string rawToDump(const RawShift& rs, const std::string& journal, std::string& warn) {
   struct NullOut : Out { void str(const char*) override {} } quiet;
   static BlackBox box;
@@ -124,19 +127,21 @@ inline std::string rawToDump(const RawShift& rs, const std::string& journal, std
   static const char* const EVS[] = {"E,", "S,"};
   auto bCfg = csvLines(journal, CFG, 2), rCfg = csvLines(d.s, CFG, 2);
   auto bEv = csvLines(journal, EVS, 2), rEv = csvLines(d.s, EVS, 2);
-  if (bCfg != rCfg)
-    warn += "пороги на плате и в пересчёте разные: прошивка платы собрана с другим include/config.h — "
-            "графики посчитаны по порогам ноутбука, нарушения и балл взяты с платы\n";
-  if (bEv != rEv) {
-    if (bCfg == rCfg)
-      warn += "журнал нарушений в пересчёте отличается от платы (расхождение float ПК и ESP32 на самой границе порога) — "
-              "в выгрузке журнал платы\n";
-    for (size_t i = 0; i < bEv.size() || i < rEv.size(); i++) {
-      std::string a = i < bEv.size() ? bEv[i] : "—", b = i < rEv.size() ? rEv[i] : "—";
-      if (a != b) warn += "  плата:    " + a + "\n  пересчёт: " + b + "\n";
-    }
-  }
   if (bCfg.empty() && bEv.empty()) return d.s;   // журнал не похож на журнал — оставляем пересчёт
+  if (bCfg == rCfg) {
+    // Сверка: каждая запись платы должна быть в пересчёте (у платы их может быть меньше — она хранит 100)
+    std::vector<std::string> miss;
+    for (auto& l : bEv)
+      if (std::find(rEv.begin(), rEv.end(), l) == rEv.end()) miss.push_back(l);
+    if (!miss.empty()) {
+      warn += "журнал платы отличается от пересчёта (расхождение float ПК и ESP32 на самой границе порога) — "
+              "в выгрузке пересчёт ноутбука\n";
+      for (auto& l : miss) warn += "  плата:    " + l + "\n";
+    }
+    return d.s;
+  }
+  warn += "пороги на плате и в пересчёте разные: прошивка платы собрана с другим include/config.h — "
+          "графики посчитаны по порогам ноутбука, нарушения и балл взяты с платы (её журнал до 100 записей)\n";
   // Собираем: заголовок и отсчёты — из пересчёта, CFG/TH/E/S — с платы (что было на самом деле)
   std::string out;
   size_t p = 0;
