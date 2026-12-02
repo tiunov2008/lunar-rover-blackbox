@@ -1033,6 +1033,7 @@ function updateChartCursors(shift) {
 // Пол: ровный тёмно-серый, без лунного грунта и кратеров, по нему сетка 1 м (тонкие линии — 10 см).
 // Одна текстура на 4 × 4 м, повторяется; рисуется один раз на канвасе — без загрузки файлов.
 const TEX_M = 4;
+const FLAT_FLOOR = true;   // пол плоский, без рельефа по высоте маршрута
 function regolithTexture() {
   const N = 1024, px = N / TEX_M;               // пикселей на метр
   const cv = document.createElement('canvas');
@@ -1360,7 +1361,9 @@ const rover = (() => {
   let terrainExt = null;
   function buildTerrain(tr, grow) {
     const wasFlat = heightAt.flat;
-    heightAt = makeHeight(tr);
+    // Пол всегда плоский: рельеф по высоте маршрута отключён (makeHeight оставлен, если понадобится снова).
+    // Высоту ровера (горка, подняли рукой) видно по тому, что он висит над полом, и по графику «Высота»
+    heightAt = FLAT_FLOOR ? FLAT : makeHeight(tr);
     const b = tr.bounds;
     const M = 14, EDGE = 6, BLK = 8;   // поле вокруг маршрута, м
     // В живой смене поле растёт блоками по 8 м и только когда маршрут подошёл к краю ближе 6 м:
