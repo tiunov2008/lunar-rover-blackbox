@@ -103,6 +103,15 @@ jobs:
             0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
           ls -la remote/remote-full.bin
 
+      - name: Тест моторов (tools/motor_test) — единый бинарник с адреса 0x0
+        run: |
+          pio run -d tools/motor_test
+          L=tools/motor_test/.pio/build/esp32dev
+          APP0=$(find ~/.platformio/packages -name boot_app0.bin | head -1)
+          python -m esptool --chip esp32 merge_bin -o motor_test-full.bin --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 $L/bootloader.bin 0x8000 $L/partitions.bin 0xe000 "$APP0" 0x10000 $L/firmware.bin
+          ls -la motor_test-full.bin
+
       # Программа пересчёта смен для Windows: у пользователя может не быть g++ — мост и serve.py возьмут её
       - name: replay.exe для Windows (пересчёт смены из сырой записи на ноутбуке)
         run: |
@@ -173,6 +182,7 @@ jobs:
           Прошивать каждый файл целиком **с адреса 0x0**:
           - \`rover_esp32-full.bin\` — ESP32 ровера
           - \`pult_remote-full.bin\` — ESP32 радиопульта
+          - \`motor_test-full.bin\` — тест моторов ровера: оба крутятся вперёд без остановок
 
           \`python -m esptool --chip esp32 --port COM5 --baud 460800 write_flash 0x0 rover_esp32-full.bin\`
           (или https://espressif.github.io/esptool-js/ , адрес 0x0). Подробно: docs/flash_esp32.md
@@ -182,4 +192,4 @@ jobs:
           sed -i 's/^          //' notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --title "Прошивка #${GITHUB_RUN_NUMBER} (${GITHUB_SHA::7})" \
             --notes-file notes.md --latest \
-            rover_esp32-full.bin pult_remote-full.bin tools/replay/replay.exe firmware/esp32.elf
+            rover_esp32-full.bin pult_remote-full.bin motor_test-full.bin tools/replay/replay.exe firmware/esp32.elf
