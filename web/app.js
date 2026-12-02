@@ -1030,7 +1030,7 @@ function updateChartCursors(shift) {
 
 /* ---------- 3D ---------- */
 
-// Лунный грунт: серый реголит с камешками и кратерами, по нему сетка 1 м (тонкие линии — 10 см).
+// Пол: ровный тёмно-серый, без лунного грунта и кратеров, по нему сетка 1 м (тонкие линии — 10 см).
 // Одна текстура на 4 × 4 м, повторяется; рисуется один раз на канвасе — без загрузки файлов.
 const TEX_M = 4;
 function regolithTexture() {
@@ -1040,35 +1040,6 @@ function regolithTexture() {
   const g = cv.getContext('2d');
   g.fillStyle = '#4b4c50';
   g.fillRect(0, 0, N, N);
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  // пятна разной яркости — неровный тон грунта
-  for (let i = 0; i < 260; i++) {
-    const x = rnd() * N, y = rnd() * N, r = 20 + rnd() * 90, l = 62 + rnd() * 26;
-    const gr = g.createRadialGradient(x, y, 0, x, y, r);
-    gr.addColorStop(0, `hsla(220,3%,${l / 2.4}%,0.22)`);
-    gr.addColorStop(1, 'hsla(220,3%,30%,0)');
-    for (const dx of [-N, 0, N]) for (const dy of [-N, 0, N]) {
-      g.save(); g.translate(dx, dy); g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill(); g.restore();
-    }
-  }
-  // кратеры: светлый вал, тёмная чаша, тень с одной стороны
-  for (let i = 0; i < 34; i++) {
-    const x = rnd() * N, y = rnd() * N, r = 6 + rnd() ** 2 * 46;
-    for (const dx of [-N, 0, N]) for (const dy of [-N, 0, N]) {
-      const cx = x + dx, cy = y + dy;
-      if (cx < -r || cy < -r || cx > N + r || cy > N + r) continue;
-      g.fillStyle = 'rgba(120,122,128,0.35)'; g.beginPath(); g.arc(cx, cy, r * 1.18, 0, 7); g.fill();
-      g.fillStyle = 'rgba(40,41,44,0.55)'; g.beginPath(); g.arc(cx + r * 0.12, cy + r * 0.12, r, 0, 7); g.fill();
-      g.fillStyle = 'rgba(85,86,90,0.6)'; g.beginPath(); g.arc(cx - r * 0.1, cy - r * 0.1, r * 0.78, 0, 7); g.fill();
-    }
-  }
-  // мелкие камешки
-  for (let i = 0; i < 5000; i++) {
-    const v = 50 + rnd() * 90;
-    g.fillStyle = `rgba(${v},${v},${v + 3},${0.25 + rnd() * 0.4})`;
-    g.fillRect(rnd() * N, rnd() * N, 1 + rnd() * 2.2, 1 + rnd() * 2.2);
-  }
   // сетка: 10 см тонко, 1 м заметно
   g.lineWidth = 1;
   g.strokeStyle = 'rgba(210,212,216,0.07)';
